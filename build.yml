@@ -1,0 +1,33 @@
+name: Build ScreenRec
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      # Ban can cai san .NET 8 Desktop Runtime tren may chay (nho, ~55MB)
+      - name: Publish (framework-dependent, nhe)
+        run: dotnet publish ScreenRec.csproj -c Release -r win-x64 --self-contained false -o publish
+
+      # Ban tu chua runtime, khong can cai gi them (nang hon)
+      - name: Publish (self-contained)
+        run: dotnet publish ScreenRec.csproj -c Release -r win-x64 --self-contained true -o publish-selfcontained
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ScreenRec-nhe
+          path: publish
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ScreenRec-chay-ngay
+          path: publish-selfcontained
