@@ -390,7 +390,7 @@ sealed class MainForm : Form
         int fps = int.Parse((string)cbFps.SelectedItem);
         int audioMode = cbAudio.SelectedIndex; // 0 = hệ thống, 1 = hệ thống + mic, 2 = không
 
-        VideoEncoderBase encoder = cbCodec.SelectedIndex == 1
+        IVideoEncoder encoder = cbCodec.SelectedIndex == 1
             ? new H265VideoEncoder
             {
                 BitrateMode = H265BitrateControlMode.Quality,
