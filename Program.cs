@@ -5,7 +5,72 @@ using ScreenRecorderLib;
 ApplicationConfiguration.Initialize();
 Application.Run(new MainForm());
 
-// ======================= Cửa sổ kéo chọn vùng quay =======================
+// ================================ Theme ================================
+static class Theme
+{
+    public static readonly Color Bg      = Color.Black;
+    public static readonly Color Accent  = Color.FromArgb(222, 38, 72);
+    public static readonly Color Hover   = Color.FromArgb(40, 40, 40);
+    public static readonly Color Field   = Color.FromArgb(32, 32, 32);
+    public static readonly Color SubText = Color.FromArgb(175, 175, 175);
+}
+
+// ===================== Big tile (like Windows Settings) =====================
+sealed class Tile : Control
+{
+    static readonly Font IconFont  = new("Segoe MDL2 Assets", 26f);
+    static readonly Font TitleFont = new("Segoe UI", 13f);
+    static readonly Font SubFont   = new("Segoe UI", 10f);
+
+    string glyph = "", title = "", subtitle = "";
+    bool hot, filled;
+
+    public string Glyph    { get => glyph;    set { glyph = value;    Invalidate(); } }
+    public string Title    { get => title;    set { title = value;    Invalidate(); } }
+    public string Subtitle { get => subtitle; set { subtitle = value; Invalidate(); } }
+    public bool Filled     { get => filled;   set { filled = value;   Invalidate(); } }
+
+    public Tile()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        Cursor = Cursors.Hand;
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { hot = true;  Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hot = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        bool on = Enabled;
+
+        Color back = filled
+            ? (hot && on ? Color.FromArgb(205, 40, 72) : Color.FromArgb(170, 24, 52))
+            : (hot && on ? Theme.Hover : Theme.Bg);
+        using (var b = new SolidBrush(back)) g.FillRectangle(b, ClientRectangle);
+
+        if (hot && on)
+        {
+            using var pen = new Pen(Color.FromArgb(150, 150, 150), 2);
+            g.DrawRectangle(pen, 1, 1, Width - 3, Height - 3);
+        }
+
+        Color iconCol  = !on ? Color.FromArgb(90, 90, 90) : (filled ? Color.White : Theme.Accent);
+        Color titleCol = !on ? Color.FromArgb(110, 110, 110) : Color.White;
+        Color subCol   = !on ? Color.FromArgb(90, 90, 90) : (filled ? Color.FromArgb(240, 210, 215) : Theme.SubText);
+
+        const TextFormatFlags F = TextFormatFlags.NoPadding | TextFormatFlags.Left | TextFormatFlags.Top;
+        TextRenderer.DrawText(g, glyph, IconFont, new Rectangle(20, 22, 60, 56), iconCol, F);
+        TextRenderer.DrawText(g, title, TitleFont, new Rectangle(90, 22, Width - 104, 30), titleCol,
+            F | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+        TextRenderer.DrawText(g, subtitle, SubFont, new Rectangle(90, 54, Width - 104, Height - 64), subCol,
+            F | TextFormatFlags.WordBreak);
+    }
+}
+
+// ======================= Region selection overlay =======================
 sealed class RegionForm : Form
 {
     public Rectangle Selected;
@@ -53,7 +118,7 @@ sealed class RegionForm : Form
         if (!drag) return;
         drag = false;
         if (rect.Width < 32 || rect.Height < 32) { rect = Rectangle.Empty; Invalidate(); return; }
-        // Kích thước chẵn để mã hóa video không lỗi
+        // Even dimensions so the video encoder never complains
         Selected = new Rectangle(rect.X & ~1, rect.Y & ~1, rect.Width & ~1, rect.Height & ~1);
         DialogResult = DialogResult.OK;
         Close();
@@ -62,7 +127,7 @@ sealed class RegionForm : Form
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
-        e.Graphics.DrawString("Kéo chuột để chọn vùng quay  •  Esc để hủy",
+        e.Graphics.DrawString("Drag to select the area to record  •  Esc to cancel",
             Font, Brushes.White, 20, 20);
         if (rect.IsEmpty) return;
         e.Graphics.FillRectangle(Brushes.White, rect);
@@ -72,10 +137,9 @@ sealed class RegionForm : Form
     }
 }
 
-// ============================== Cửa sổ chính ==============================
+// ================================ Main form ================================
 sealed class MainForm : Form
 {
-    // ---- Hotkey F9: bắt đầu / dừng quay (hoạt động cả khi cửa sổ đang ẩn) ----
     [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr hWnd, int id, uint mods, uint vk);
     [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr hWnd, int id);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hWnd, out RECT r);
@@ -84,22 +148,35 @@ sealed class MainForm : Form
     const int HOTKEY_ID = 1;
     const uint VK_F9 = 0x78;
 
+    // ---- pages ----
+    readonly Panel home = new();
+    readonly Panel pageSource = new();
+    readonly Panel pageSettings = new();
+
+    // ---- home tiles ----
+    readonly Tile tRec = new() { Glyph = "\uE714", Title = "Record screen", Filled = true };
+    readonly Tile tSource = new() { Glyph = "\uE7F4", Title = "Capture source", Subtitle = "Full screen, region, window" };
+    readonly Tile tVideos = new() { Glyph = "\uE8B7", Title = "Recordings", Subtitle = "View and open your videos" };
+    readonly Tile tSettings = new() { Glyph = "\uE713", Title = "Settings", Subtitle = "Audio, resolution, FPS, codec" };
+    readonly Label lblStatus = new() { Text = "Ready", AutoSize = false, ForeColor = Theme.SubText, BackColor = Color.Transparent };
+
+    // ---- source page ----
     readonly ComboBox cbSource = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     readonly ComboBox cbWindow = new() { DropDownStyle = ComboBoxStyle.DropDownList, Visible = false };
-    readonly Button btnRefresh = new() { Text = "↻", Visible = false };
-    readonly Button btnRegion = new() { Text = "Chọn vùng...", Visible = false };
+    readonly Button btnRefresh = new() { Text = "\uE72C", Visible = false };
+    readonly Button btnRegion = new() { Text = "Select region...", Visible = false };
+
+    // ---- settings page ----
     readonly ComboBox cbAudio = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     readonly ComboBox cbRes   = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     readonly ComboBox cbFps   = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     readonly ComboBox cbCodec = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     readonly TextBox txtFolder = new() { ReadOnly = true };
-    readonly Button btnBrowse = new() { Text = "Chọn..." };
-    readonly Label lblFree = new() { AutoSize = false, Height = 20, ForeColor = Color.DimGray };
-    readonly CheckBox chkCursor = new() { Text = "Hiện con trỏ chuột", Checked = true, AutoSize = true };
-    readonly CheckBox chkTray   = new() { Text = "Thu nhỏ xuống khay khi quay", Checked = true, AutoSize = true };
-    readonly Button btnRec = new() { Text = "● Bắt đầu quay (F9)", Height = 42 };
-    readonly Button btnFolder = new() { Text = "Mở thư mục video", Height = 28 };
-    readonly Label lblStatus = new() { Text = "Sẵn sàng", AutoSize = false, Height = 22, TextAlign = ContentAlignment.MiddleLeft };
+    readonly Button btnBrowse = new() { Text = "Browse..." };
+    readonly Label lblFree = new() { AutoSize = false, ForeColor = Theme.SubText, BackColor = Color.Transparent };
+    readonly CheckBox chkCursor = new() { Text = "Show mouse cursor", Checked = true, AutoSize = true };
+    readonly CheckBox chkTray   = new() { Text = "Minimize to tray while recording", Checked = true, AutoSize = true };
+
     readonly System.Windows.Forms.Timer timer = new() { Interval = 500 };
     readonly NotifyIcon tray = new() { Icon = SystemIcons.Application, Text = "ScreenRec" };
 
@@ -117,96 +194,220 @@ sealed class MainForm : Form
 
     public MainForm()
     {
-        Text = "ScreenRec – Quay màn hình siêu nhẹ";
+        Text = "ScreenRec";
+        BackColor = Theme.Bg;
+        ForeColor = Color.White;
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(360, 490);
-        Font = new Font("Segoe UI", 9.5f);
+        ClientSize = new Size(760, 450);
+        Font = new Font("Segoe UI", 10f);
 
-        cbSource.Items.AddRange(new object[] { "Toàn màn hình", "Một vùng (kéo chọn)", "Một cửa sổ" });
+        cbSource.Items.AddRange(new object[] { "Full screen", "Region (drag to select)", "Window" });
         cbSource.SelectedIndex = 0;
-        cbAudio.Items.AddRange(new object[]
-        {
-            "Chỉ âm thanh hệ thống",
-            "Âm thanh hệ thống + Micro",
-            "Không ghi âm thanh"
-        });
+        cbAudio.Items.AddRange(new object[] { "System audio only", "System audio + Microphone", "No audio" });
         cbAudio.SelectedIndex = 0;
-        cbRes.Items.AddRange(new object[] { "Gốc (native)", "1080p", "720p", "480p" });
+        cbRes.Items.AddRange(new object[] { "Native", "1080p", "720p", "480p" });
         cbRes.SelectedIndex = 0;
         cbFps.Items.AddRange(new object[] { "24", "30", "60" });
         cbFps.SelectedIndex = 1;
-        cbCodec.Items.AddRange(new object[] { "H.264 (tương thích tốt)", "HEVC / H.265 (file nhỏ hơn)" });
+        cbCodec.Items.AddRange(new object[] { "H.264 (best compatibility)", "HEVC / H.265 (smaller files)" });
         cbCodec.SelectedIndex = 0;
 
-        int y = 15;
-        void Row(string label, Control c)
-        {
-            Controls.Add(new Label { Text = label, Left = 15, Top = y + 4, Width = 100 });
-            c.Left = 120; c.Top = y; c.Width = 225;
-            Controls.Add(c);
-            y += 36;
-        }
-        Row("Nguồn quay:", cbSource);
+        BuildHome();
+        BuildSourcePage();
+        BuildSettingsPage();
+        ShowPage(home);
 
-        // Hàng chi tiết: chọn cửa sổ hoặc chọn vùng (cùng một vị trí)
-        Controls.Add(new Label { Text = "Chi tiết:", Left = 15, Top = y + 4, Width = 100 });
-        cbWindow.SetBounds(120, y, 195, 28);
-        btnRefresh.SetBounds(319, y - 1, 26, 28);
-        btnRegion.SetBounds(120, y - 1, 225, 28);
-        Controls.Add(cbWindow); Controls.Add(btnRefresh); Controls.Add(btnRegion);
-        y += 36;
-
-        Row("Âm thanh:", cbAudio);
-        Row("Độ phân giải:", cbRes);
-        Row("FPS:", cbFps);
-        Row("Codec:", cbCodec);
-
-        Controls.Add(new Label { Text = "Lưu vào:", Left = 15, Top = y + 4, Width = 100 });
-        txtFolder.SetBounds(120, y, 160, 28);
-        btnBrowse.SetBounds(285, y - 1, 60, 28);
-        Controls.Add(txtFolder); Controls.Add(btnBrowse);
-        y += 32;
-        lblFree.SetBounds(120, y, 225, 20); Controls.Add(lblFree);
-        y += 26;
-
-        chkCursor.Left = 15; chkCursor.Top = y; Controls.Add(chkCursor); y += 28;
-        chkTray.Left = 15;   chkTray.Top = y;   Controls.Add(chkTray);   y += 38;
-
-        btnRec.SetBounds(15, y, 330, 42);
-        btnRec.BackColor = Color.FromArgb(220, 53, 69); btnRec.ForeColor = Color.White;
-        btnRec.FlatStyle = FlatStyle.Flat; btnRec.FlatAppearance.BorderSize = 0;
-        btnRec.Font = new Font(Font, FontStyle.Bold);
-        Controls.Add(btnRec); y += 50;
-
-        btnFolder.SetBounds(15, y, 330, 28); Controls.Add(btnFolder); y += 36;
-        lblStatus.SetBounds(15, y, 330, 22); Controls.Add(lblStatus);
-
-        // ---- Sự kiện ----
-        btnRec.Click += (_, _) => Toggle();
-        btnFolder.Click += (_, _) => { Directory.CreateDirectory(outDir); Process.Start("explorer.exe", outDir); };
+        // ---- events ----
+        tRec.Click += (_, _) => Toggle();
+        tSource.Click += (_, _) => ShowPage(pageSource);
+        tSettings.Click += (_, _) => ShowPage(pageSettings);
+        tVideos.Click += (_, _) => { Directory.CreateDirectory(outDir); Process.Start("explorer.exe", outDir); };
         btnBrowse.Click += (_, _) => BrowseFolder();
         btnRegion.Click += (_, _) => PickRegion();
         btnRefresh.Click += (_, _) => RefreshWindows();
-        cbSource.SelectedIndexChanged += (_, _) => UpdateSourceUi();
-        timer.Tick += (_, _) => lblStatus.Text = $"● Đang quay  {sw.Elapsed:hh\\:mm\\:ss}";
+        cbSource.SelectedIndexChanged += (_, _) => { UpdateSourceUi(); UpdateSummary(); };
+        cbRes.SelectedIndexChanged += (_, _) => UpdateSummary();
+        cbFps.SelectedIndexChanged += (_, _) => UpdateSummary();
+        timer.Tick += (_, _) =>
+        {
+            tRec.Subtitle = $"{sw.Elapsed:hh\\:mm\\:ss}  •  Press F9 to stop";
+            lblStatus.Text = "Recording...";
+        };
 
         tray.Visible = false;
         tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) RestoreFromTray(); };
         var menu = new ContextMenuStrip();
-        menu.Items.Add("Hiện cửa sổ", null, (_, _) => RestoreFromTray());
-        menu.Items.Add("Dừng quay", null, (_, _) => { if (recording) Toggle(); });
-        menu.Items.Add("Thoát", null, (_, _) => Close());
+        menu.Items.Add("Show window", null, (_, _) => RestoreFromTray());
+        menu.Items.Add("Stop recording", null, (_, _) => { if (recording) Toggle(); });
+        menu.Items.Add("Exit", null, (_, _) => Close());
         tray.ContextMenuStrip = menu;
 
         LoadSettings();
         txtFolder.Text = outDir;
         UpdateFreeSpace();
         UpdateSourceUi();
+        UpdateSummary();
     }
 
-    // ---------------------------- Nguồn quay ----------------------------
+    // ------------------------------ Layout ------------------------------
+    void BuildHome()
+    {
+        home.Dock = DockStyle.Fill;
+        home.BackColor = Theme.Bg;
+
+        home.Controls.Add(new Label
+        {
+            Text = "ScreenRec",
+            Font = new Font("Segoe UI Light", 24f),
+            ForeColor = Color.White,
+            BackColor = Color.Transparent,
+            AutoSize = true,
+            Location = new Point(22, 16)
+        });
+
+        tRec.SetBounds(25, 84, 345, 140);
+        tSource.SetBounds(390, 84, 345, 140);
+        tVideos.SetBounds(25, 244, 345, 140);
+        tSettings.SetBounds(390, 244, 345, 140);
+        lblStatus.SetBounds(30, 405, 700, 24);
+
+        home.Controls.AddRange(new Control[] { tRec, tSource, tVideos, tSettings, lblStatus });
+        Controls.Add(home);
+    }
+
+    Panel BuildPage(Panel p, string title)
+    {
+        p.Dock = DockStyle.Fill;
+        p.BackColor = Theme.Bg;
+        p.Visible = false;
+
+        var back = new Button
+        {
+            Text = "\uE72B",
+            Font = new Font("Segoe MDL2 Assets", 14f),
+            FlatStyle = FlatStyle.Flat,
+            ForeColor = Color.White,
+            BackColor = Theme.Bg,
+            Bounds = new Rectangle(20, 18, 44, 40),
+            TabStop = false
+        };
+        back.FlatAppearance.BorderSize = 0;
+        back.FlatAppearance.MouseOverBackColor = Theme.Hover;
+        back.Click += (_, _) => ShowPage(home);
+
+        p.Controls.Add(back);
+        p.Controls.Add(new Label
+        {
+            Text = title,
+            Font = new Font("Segoe UI Light", 22f),
+            ForeColor = Color.White,
+            BackColor = Color.Transparent,
+            AutoSize = true,
+            Location = new Point(72, 14)
+        });
+        Controls.Add(p);
+        return p;
+    }
+
+    static void StyleInput(Control c)
+    {
+        c.BackColor = Theme.Field;
+        c.ForeColor = Color.White;
+        if (c is ComboBox cb) cb.FlatStyle = FlatStyle.Flat;
+        if (c is TextBox tb) tb.BorderStyle = BorderStyle.FixedSingle;
+        if (c is Button b)
+        {
+            b.FlatStyle = FlatStyle.Flat;
+            b.FlatAppearance.BorderColor = Color.FromArgb(90, 90, 90);
+            b.FlatAppearance.MouseOverBackColor = Theme.Hover;
+        }
+    }
+
+    int AddRow(Panel p, int y, string label, Control c, int width = 330)
+    {
+        p.Controls.Add(new Label
+        {
+            Text = label, Left = 40, Top = y + 5, Width = 160,
+            ForeColor = Color.White, BackColor = Color.Transparent
+        });
+        StyleInput(c);
+        c.SetBounds(210, y, width, 28);
+        p.Controls.Add(c);
+        return y + 46;
+    }
+
+    void BuildSourcePage()
+    {
+        BuildPage(pageSource, "Capture source");
+        int y = 100;
+        y = AddRow(pageSource, y, "Record", cbSource);
+
+        // Window picker and region button share the same row
+        pageSource.Controls.Add(new Label
+        {
+            Text = "Details", Left = 40, Top = y + 5, Width = 160,
+            ForeColor = Color.White, BackColor = Color.Transparent
+        });
+        StyleInput(cbWindow); StyleInput(btnRefresh); StyleInput(btnRegion);
+        btnRefresh.Font = new Font("Segoe MDL2 Assets", 11f);
+        cbWindow.SetBounds(210, y, 290, 28);
+        btnRefresh.SetBounds(506, y - 1, 34, 30);
+        btnRegion.SetBounds(210, y - 1, 330, 30);
+        pageSource.Controls.AddRange(new Control[] { cbWindow, btnRefresh, btnRegion });
+    }
+
+    void BuildSettingsPage()
+    {
+        BuildPage(pageSettings, "Settings");
+        int y = 90;
+        y = AddRow(pageSettings, y, "Audio", cbAudio);
+        y = AddRow(pageSettings, y, "Resolution", cbRes);
+        y = AddRow(pageSettings, y, "Frame rate (FPS)", cbFps);
+        y = AddRow(pageSettings, y, "Video codec", cbCodec);
+
+        // Save location
+        pageSettings.Controls.Add(new Label
+        {
+            Text = "Save to", Left = 40, Top = y + 5, Width = 160,
+            ForeColor = Color.White, BackColor = Color.Transparent
+        });
+        StyleInput(txtFolder); StyleInput(btnBrowse);
+        txtFolder.SetBounds(210, y, 240, 28);
+        btnBrowse.SetBounds(458, y - 1, 82, 30);
+        pageSettings.Controls.AddRange(new Control[] { txtFolder, btnBrowse });
+        y += 34;
+        lblFree.SetBounds(210, y, 330, 22);
+        pageSettings.Controls.Add(lblFree);
+        y += 32;
+
+        foreach (var c in new[] { chkCursor, chkTray })
+        {
+            c.ForeColor = Color.White;
+            c.BackColor = Color.Transparent;
+            c.Left = 40; c.Top = y;
+            pageSettings.Controls.Add(c);
+            y += 32;
+        }
+    }
+
+    void ShowPage(Panel target)
+    {
+        foreach (var p in new[] { home, pageSource, pageSettings })
+            p.Visible = p == target;
+    }
+
+    void UpdateSummary()
+    {
+        if (recording) return;
+        string src = cbSource.SelectedIndex switch { 1 => "Region", 2 => "Window", _ => "Full screen" };
+        string res = cbRes.SelectedIndex == 0 ? "Native" : (string)cbRes.SelectedItem;
+        tRec.Title = "Record screen";
+        tRec.Subtitle = $"{src}  •  {res}  •  {cbFps.SelectedItem} FPS  •  F9";
+    }
+
+    // ---------------------------- Capture source ----------------------------
     void UpdateSourceUi()
     {
         int s = cbSource.SelectedIndex;
@@ -218,18 +419,19 @@ sealed class MainForm : Form
 
     void UpdateRegionText() =>
         btnRegion.Text = region.IsEmpty
-            ? "Chọn vùng..."
-            : $"Vùng {region.Width}x{region.Height} (bấm để chọn lại)";
+            ? "Select region..."
+            : $"Region {region.Width} x {region.Height}  (click to change)";
 
     void PickRegion()
     {
         bool wasVisible = Visible;
         Hide();
-        Thread.Sleep(200); // chờ cửa sổ ẩn hẳn
+        Thread.Sleep(200); // let the window disappear completely
         using var f = new RegionForm();
         if (f.ShowDialog() == DialogResult.OK) region = f.Selected;
         if (wasVisible) { Show(); Activate(); }
         UpdateRegionText();
+        UpdateSummary();
     }
 
     void RefreshWindows()
@@ -249,12 +451,12 @@ sealed class MainForm : Form
         if (cbWindow.Items.Count > 0) cbWindow.SelectedIndex = 0;
     }
 
-    // ----------------------- Thư mục lưu + ổ đĩa -----------------------
+    // ------------------------ Save folder + drive info ------------------------
     void BrowseFolder()
     {
         using var d = new FolderBrowserDialog
         {
-            Description = "Chọn thư mục lưu video (có thể chọn ổ khác)",
+            Description = "Choose where to save videos (any drive)",
             SelectedPath = Directory.Exists(outDir) ? outDir : "",
             UseDescriptionForTitle = true
         };
@@ -269,12 +471,12 @@ sealed class MainForm : Form
         try
         {
             var di = new DriveInfo(Path.GetPathRoot(outDir)!);
-            lblFree.Text = $"Ổ {di.Name} còn trống {di.AvailableFreeSpace / 1073741824.0:0.0} GB";
+            lblFree.Text = $"Drive {di.Name}  •  {di.AvailableFreeSpace / 1073741824.0:0.0} GB free";
         }
         catch { lblFree.Text = ""; }
     }
 
-    // ---------------------------- Cài đặt ----------------------------
+    // ------------------------------- Settings -------------------------------
     void LoadSettings()
     {
         try
@@ -316,12 +518,12 @@ sealed class MainForm : Form
         catch { }
     }
 
-    // ----------------------------- Hotkey -----------------------------
+    // -------------------------------- Hotkey --------------------------------
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
         if (!RegisterHotKey(Handle, HOTKEY_ID, 0, VK_F9))
-            lblStatus.Text = "Không đăng ký được phím F9 (đang bị app khác dùng)";
+            lblStatus.Text = "Could not register F9 (another app is using it)";
     }
 
     protected override void WndProc(ref Message m)
@@ -345,8 +547,8 @@ sealed class MainForm : Form
         if (!recording) Start(); else Stop();
     }
 
-    // ------------------------- Tạo cấu hình quay -------------------------
-    // Trả về null nếu thiếu lựa chọn (và đặt thông báo vào lblStatus)
+    // --------------------------- Recorder options ---------------------------
+    // Returns null if something is missing (the reason is put in lblStatus)
     RecorderOptions BuildOptions()
     {
         var scr = Screen.PrimaryScreen.Bounds;
@@ -355,16 +557,16 @@ sealed class MainForm : Form
 
         switch (cbSource.SelectedIndex)
         {
-            case 1: // Một vùng
-                if (region.IsEmpty) { lblStatus.Text = "Chưa chọn vùng quay"; return null; }
+            case 1: // Region
+                if (region.IsEmpty) { lblStatus.Text = "No region selected. Open Capture source and pick one."; return null; }
                 var d = DisplayRecordingSource.MainMonitor;
                 d.SourceRect = new ScreenRect(region.X, region.Y, region.Width, region.Height);
                 src = d; srcW = region.Width; srcH = region.Height;
                 break;
 
-            case 2: // Một cửa sổ
+            case 2: // Window
                 if (cbWindow.SelectedIndex < 0 || cbWindow.SelectedIndex >= windows.Count)
-                { lblStatus.Text = "Chưa chọn cửa sổ để quay"; return null; }
+                { lblStatus.Text = "No window selected. Open Capture source and pick one."; return null; }
                 var win = windows[cbWindow.SelectedIndex];
                 src = new WindowRecordingSource(win.Handle);
                 if (GetWindowRect(win.Handle, out var r) && r.R > r.L && r.B > r.T)
@@ -372,13 +574,13 @@ sealed class MainForm : Form
                 else { srcW = scr.Width; srcH = scr.Height; }
                 break;
 
-            default: // Toàn màn hình
+            default: // Full screen
                 src = DisplayRecordingSource.MainMonitor;
                 srcW = scr.Width; srcH = scr.Height;
                 break;
         }
 
-        // Độ phân giải đầu ra (giữ tỉ lệ nguồn, số chẵn; chỉ thu nhỏ, không phóng to)
+        // Output resolution: keep source aspect ratio, even numbers, downscale only
         int targetH = cbRes.SelectedIndex switch { 1 => 1080, 2 => 720, 3 => 480, _ => 0 };
         ScreenSize size = null;
         if (targetH > 0 && targetH < srcH)
@@ -388,7 +590,7 @@ sealed class MainForm : Form
         }
 
         int fps = int.Parse((string)cbFps.SelectedItem);
-        int audioMode = cbAudio.SelectedIndex; // 0 = hệ thống, 1 = hệ thống + mic, 2 = không
+        int audioMode = cbAudio.SelectedIndex; // 0 = system, 1 = system + mic, 2 = none
 
         IVideoEncoder encoder = cbCodec.SelectedIndex == 1
             ? new H265VideoEncoder
@@ -408,14 +610,14 @@ sealed class MainForm : Form
             OutputOptions = new OutputOptions
             {
                 RecorderMode = RecorderMode.Video,
-                OutputFrameSize = size,          // null = giữ nguyên kích thước nguồn
+                OutputFrameSize = size,          // null = keep source size
                 Stretch = StretchMode.Uniform
             },
             AudioOptions = new AudioOptions
             {
                 IsAudioEnabled = audioMode != 2,
-                IsOutputDeviceEnabled = audioMode == 0 || audioMode == 1, // âm thanh hệ thống (loopback)
-                IsInputDeviceEnabled = audioMode == 1,                    // micro mặc định
+                IsOutputDeviceEnabled = audioMode == 0 || audioMode == 1, // system audio (loopback)
+                IsInputDeviceEnabled = audioMode == 1,                    // default microphone
                 Bitrate = AudioBitrate.bitrate_128kbps,
                 Channels = AudioChannels.Stereo
             },
@@ -423,7 +625,7 @@ sealed class MainForm : Form
             {
                 Framerate = fps,
                 IsFixedFramerate = true,
-                IsHardwareEncodingEnabled = true,   // mã hóa bằng GPU -> CPU gần như 0%
+                IsHardwareEncodingEnabled = true,   // GPU encoding -> near-zero CPU
                 IsLowLatencyEnabled = true,
                 IsMp4FastStartEnabled = true,
                 Encoder = encoder,
@@ -436,12 +638,13 @@ sealed class MainForm : Form
         };
     }
 
+    // ------------------------------ Start / Stop ------------------------------
     void Start()
     {
         try
         {
             var opts = BuildOptions();
-            if (opts == null) return;
+            if (opts == null) { ShowPage(home); return; }
 
             Directory.CreateDirectory(outDir);
             string file = Path.Combine(outDir, $"ScreenRec_{DateTime.Now:yyyyMMdd_HHmmss}.mp4");
@@ -450,15 +653,15 @@ sealed class MainForm : Form
             rec = Recorder.CreateRecorder(opts);
             rec.OnRecordingComplete += (_, e) => BeginInvoke(() =>
             {
-                lblStatus.Text = "Đã lưu: " + Path.GetFileName(e.FilePath);
+                lblStatus.Text = "Saved: " + Path.GetFileName(e.FilePath);
                 CleanupRecorder();
                 UpdateFreeSpace();
-                tray.ShowBalloonTip(2000, "ScreenRec", "Đã lưu: " + Path.GetFileName(e.FilePath), ToolTipIcon.Info);
+                tray.ShowBalloonTip(2000, "ScreenRec", "Saved: " + Path.GetFileName(e.FilePath), ToolTipIcon.Info);
             });
             rec.OnRecordingFailed += (_, e) => BeginInvoke(() =>
             {
                 SetUiRecording(false);
-                lblStatus.Text = "Lỗi: " + e.Error + (cbCodec.SelectedIndex == 1 ? " (thử chọn H.264)" : "");
+                lblStatus.Text = "Error: " + e.Error + (cbCodec.SelectedIndex == 1 ? " (try H.264 instead)" : "");
                 CleanupRecorder();
                 RestoreFromTray();
             });
@@ -467,6 +670,7 @@ sealed class MainForm : Form
 
             sw.Restart();
             timer.Start();
+            ShowPage(home);
             SetUiRecording(true);
 
             if (chkTray.Checked)
@@ -477,7 +681,7 @@ sealed class MainForm : Form
         }
         catch (Exception ex)
         {
-            lblStatus.Text = "Lỗi: " + ex.Message + (cbCodec.SelectedIndex == 1 ? " (thử chọn H.264)" : "");
+            lblStatus.Text = "Error: " + ex.Message + (cbCodec.SelectedIndex == 1 ? " (try H.264 instead)" : "");
             CleanupRecorder();
         }
     }
@@ -487,23 +691,27 @@ sealed class MainForm : Form
         timer.Stop();
         sw.Stop();
         SetUiRecording(false);
-        lblStatus.Text = "Đang lưu file...";
-        try { rec?.Stop(); } catch (Exception ex) { lblStatus.Text = "Lỗi: " + ex.Message; }
+        lblStatus.Text = "Saving file...";
+        try { rec?.Stop(); } catch (Exception ex) { lblStatus.Text = "Error: " + ex.Message; }
         RestoreFromTray();
     }
 
     void SetUiRecording(bool on)
     {
         recording = on;
-        foreach (Control c in new Control[]
+        tSource.Enabled = tSettings.Enabled = !on;
+        if (on)
         {
-            cbSource, cbWindow, btnRefresh, btnRegion, cbAudio, cbRes, cbFps, cbCodec,
-            btnBrowse, chkCursor, chkTray
-        })
-            c.Enabled = !on;
-        btnRec.Text = on ? "■ Dừng quay (F9)" : "● Bắt đầu quay (F9)";
-        btnRec.BackColor = on ? Color.FromArgb(60, 60, 60) : Color.FromArgb(220, 53, 69);
-        if (!on) timer.Stop();
+            tRec.Title = "Stop recording";
+            tRec.Subtitle = "00:00:00  •  Press F9 to stop";
+            tRec.Glyph = "\uE15B";
+        }
+        else
+        {
+            timer.Stop();
+            tRec.Glyph = "\uE714";
+            UpdateSummary();
+        }
     }
 
     void RestoreFromTray()
