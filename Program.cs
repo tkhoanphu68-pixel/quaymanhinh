@@ -22,6 +22,7 @@ static class Theme
     public static readonly Color Frame   = Color.FromArgb(64, 64, 64);
     public static readonly Color Accent  = Color.FromArgb(222, 38, 72);
     public static readonly Color Field   = Color.FromArgb(32, 32, 32);
+    public static readonly Color Button  = Color.FromArgb(51, 51, 51);
     public static readonly Color SubText = Color.FromArgb(175, 175, 175);
 }
 
@@ -292,6 +293,298 @@ sealed class RegionForm : Form
     }
 }
 
+
+// ====================== Windows 10 style ComboBox ======================
+sealed class ComboItems
+{
+    readonly List<object> list = new();
+    readonly RevealCombo owner;
+    public ComboItems(RevealCombo owner) { this.owner = owner; }
+    public int Count => list.Count;
+    public object this[int i] => list[i];
+    public void Add(object o) { list.Add(o); owner.Invalidate(); }
+    public void AddRange(object[] a) { list.AddRange(a); owner.Invalidate(); }
+    public void Clear() { list.Clear(); owner.ItemsCleared(); }
+    public List<string> Strings() => list.Select(o => o?.ToString() ?? "").ToList();
+}
+
+sealed class RevealCombo : Control
+{
+    static readonly Font ChevronFont = new("Segoe MDL2 Assets", 8f);
+    readonly ComboItems items;
+    int sel = -1;
+    bool hot, open;
+    long lastClose;
+    DropList pop;
+
+    public ComboItems Items => items;
+    public event EventHandler SelectedIndexChanged;
+
+    public RevealCombo()
+    {
+        items = new ComboItems(this);
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                 ControlStyles.Selectable, true);
+        TabStop = true;
+        Height = 32;
+    }
+
+    public int SelectedIndex
+    {
+        get => sel;
+        set
+        {
+            if (value < -1 || value >= items.Count) value = -1;
+            if (sel == value) { Invalidate(); return; }
+            sel = value;
+            Invalidate();
+            SelectedIndexChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    public object SelectedItem => sel >= 0 && sel < items.Count ? items[sel] : null;
+
+    internal void ItemsCleared() { sel = -1; Invalidate(); }
+
+    protected override void OnMouseEnter(EventArgs e) { hot = true;  Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hot = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+    protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button != MouseButtons.Left) return;
+        Focus();
+        // the click that closed the list (by deactivating it) must not reopen it
+        if (Environment.TickCount64 - lastClose < 250) return;
+        ShowDropDown();
+    }
+
+    protected override bool IsInputKey(Keys keyData) =>
+        keyData == Keys.Up || keyData == Keys.Down || base.IsInputKey(keyData);
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (items.Count == 0) return;
+        if (e.KeyCode == Keys.Down) SelectedIndex = Math.Clamp(sel + 1, 0, items.Count - 1);
+        else if (e.KeyCode == Keys.Up) SelectedIndex = Math.Clamp(sel - 1, 0, items.Count - 1);
+        else if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) ShowDropDown();
+    }
+
+    void ShowDropDown()
+    {
+        if (items.Count == 0 || pop != null) return;
+
+        const int itemH = 32;
+        var origin = PointToScreen(Point.Empty);
+        var wa = Screen.FromControl(this).WorkingArea;
+        int maxRows = Math.Max(3, Math.Min(10, (wa.Height - 20) / itemH));
+        int rows = Math.Min(items.Count, maxRows);
+
+        int top, y;
+        if (items.Count <= maxRows)
+        {
+            top = 0;
+            y = origin.Y - Math.Max(sel, 0) * itemH;   // selected item sits right over the box (Windows 10 behaviour)
+        }
+        else
+        {
+            top = Math.Clamp(sel - rows / 2, 0, items.Count - rows);
+            y = origin.Y + Height;
+        }
+        int h = rows * itemH;
+        y = Math.Max(wa.Top + 4, Math.Min(y, wa.Bottom - h - 4));
+
+        pop = new DropList(items.Strings(), sel, top, itemH, new Rectangle(origin.X, y, Width, h));
+        open = true;
+        Invalidate();
+        pop.FormClosed += (_, _) =>
+        {
+            int chosen = pop.Chosen;
+            pop = null;
+            open = false;
+            lastClose = Environment.TickCount64;
+            Invalidate();
+            if (chosen >= 0) SelectedIndex = chosen;
+        };
+        pop.Show(FindForm());
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.Clear(Theme.Bg);
+
+        Color border = open ? Theme.Accent
+                     : hot ? Color.FromArgb(235, 235, 235)
+                     : Color.FromArgb(150, 150, 150);
+        using (var pen = new Pen(border, 2))
+            g.DrawRectangle(pen, 1, 1, Width - 3, Height - 3);
+
+        if (Enabled && hot && !open && Reveal.Active(this))
+            Reveal.BorderGlow(g, ClientRectangle, PointToClient(MousePosition), 90, 110, 2);
+
+        const TextFormatFlags L = TextFormatFlags.NoPadding | TextFormatFlags.Left |
+            TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis;
+        string text = SelectedItem?.ToString() ?? "";
+        TextRenderer.DrawText(g, text, Font, new Rectangle(12, 0, Width - 44, Height),
+            Enabled ? Color.White : Color.FromArgb(110, 110, 110), L);
+        TextRenderer.DrawText(g, "\uE70D", ChevronFont, new Rectangle(Width - 32, 0, 20, Height),
+            Color.White, TextFormatFlags.NoPadding | TextFormatFlags.HorizontalCenter |
+            TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+
+        if (Focused && !open)
+        {
+            using var dot = new Pen(Color.FromArgb(90, 255, 255, 255)) { DashStyle = System.Drawing.Drawing2D.DashStyle.Dot };
+            g.DrawRectangle(dot, 4, 4, Width - 9, Height - 9);
+        }
+    }
+}
+
+// The pop-up list: dark panel, accent-coloured selected row, light on hover
+sealed class DropList : Form
+{
+    static readonly Font ItemFont = new("Segoe UI", 10f);
+    readonly List<string> items;
+    readonly int selected, itemH;
+    int top, hover = -1;
+    Point lastPt;
+    public int Chosen = -1;
+
+    public DropList(List<string> items, int selected, int topIndex, int itemH, Rectangle bounds)
+    {
+        this.items = items; this.selected = selected; this.top = topIndex; this.itemH = itemH;
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        StartPosition = FormStartPosition.Manual;
+        Bounds = bounds;
+        BackColor = Color.FromArgb(38, 38, 38);
+        DoubleBuffered = true;
+        KeyPreview = true;
+    }
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var cp = base.CreateParams;
+            cp.ClassStyle |= 0x20000;   // CS_DROPSHADOW
+            cp.ExStyle |= 0x80;         // WS_EX_TOOLWINDOW (not in Alt-Tab)
+            return cp;
+        }
+    }
+
+    int Rows => ClientSize.Height / itemH;
+
+    protected override void OnDeactivate(EventArgs e) { base.OnDeactivate(e); Close(); }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        lastPt = e.Location;
+        int i = top + e.Y / itemH;
+        hover = (e.Y >= 0 && i < items.Count) ? i : -1;
+        Invalidate();
+        base.OnMouseMove(e);
+    }
+
+    protected override void OnMouseLeave(EventArgs e) { hover = -1; Invalidate(); base.OnMouseLeave(e); }
+
+    protected override void OnMouseClick(MouseEventArgs e)
+    {
+        if (e.Button == MouseButtons.Left && hover >= 0) { Chosen = hover; Close(); }
+        base.OnMouseClick(e);
+    }
+
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        if (items.Count > Rows)
+        {
+            top = Math.Clamp(top - Math.Sign(e.Delta), 0, items.Count - Rows);
+            Invalidate();
+        }
+        base.OnMouseWheel(e);
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (e.KeyCode == Keys.Escape) Close();
+        else if (e.KeyCode == Keys.Down || e.KeyCode == Keys.Up)
+        {
+            int cur = hover < 0 ? selected : hover;
+            hover = Math.Clamp(cur + (e.KeyCode == Keys.Down ? 1 : -1), 0, items.Count - 1);
+            if (hover < top) top = hover;
+            if (hover >= top + Rows) top = hover - Rows + 1;
+            Invalidate();
+        }
+        else if (e.KeyCode == Keys.Enter && hover >= 0) { Chosen = hover; Close(); }
+        base.OnKeyDown(e);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        for (int r = 0; r < Rows; r++)
+        {
+            int i = top + r;
+            if (i >= items.Count) break;
+            var rc = new Rectangle(0, r * itemH, Width, itemH);
+
+            Color? bg = null;
+            if (i == selected) bg = i == hover ? Color.FromArgb(125, 12, 36) : Color.FromArgb(92, 0, 20);
+            else if (i == hover) bg = Color.FromArgb(72, 72, 72);
+            if (bg.HasValue) { using var b = new SolidBrush(bg.Value); g.FillRectangle(b, rc); }
+
+            if (i == hover)   // Reveal light inside the hovered row
+            {
+                g.SetClip(rc);
+                Reveal.FillGlow(g, lastPt, 110, 38);
+                g.ResetClip();
+            }
+
+            TextRenderer.DrawText(g, items[i], ItemFont, new Rectangle(12, rc.Y, Width - 28, itemH), Color.White,
+                TextFormatFlags.NoPadding | TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+                TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+        }
+
+        if (items.Count > Rows)   // thin scroll indicator
+        {
+            int trackH = Height - 8;
+            int thumbH = Math.Max(20, trackH * Rows / items.Count);
+            int thumbY = 4 + (trackH - thumbH) * top / Math.Max(1, items.Count - Rows);
+            using var b = new SolidBrush(Color.FromArgb(130, 130, 130));
+            g.FillRectangle(b, Width - 4, thumbY, 2, thumbH);
+        }
+    }
+}
+
+// Read-only box with the same 2px Windows 10 border (used for the save folder)
+sealed class FieldBox : Control
+{
+    public FieldBox()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        TabStop = false;
+        Height = 32;
+    }
+
+    protected override void OnTextChanged(EventArgs e) { Invalidate(); base.OnTextChanged(e); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.Clear(Theme.Bg);
+        using (var pen = new Pen(Color.FromArgb(110, 110, 110), 2))
+            g.DrawRectangle(pen, 1, 1, Width - 3, Height - 3);
+        TextRenderer.DrawText(g, Text, Font, new Rectangle(12, 0, Width - 24, Height), Color.White,
+            TextFormatFlags.NoPadding | TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+            TextFormatFlags.SingleLine | TextFormatFlags.PathEllipsis);
+    }
+}
+
 // ================================ Main form ================================
 sealed class MainForm : Form
 {
@@ -335,25 +628,25 @@ sealed class MainForm : Form
     readonly Label lblStatus = new() { Text = "Ready", AutoSize = false, ForeColor = Theme.SubText, BackColor = Color.Transparent };
 
     // ---- source page ----
-    readonly ComboBox cbSource = new() { DropDownStyle = ComboBoxStyle.DropDownList };
-    readonly ComboBox cbWindow = new() { DropDownStyle = ComboBoxStyle.DropDownList, Visible = false };
+    readonly RevealCombo cbSource = new();
+    readonly RevealCombo cbWindow = new() { Visible = false };
     readonly RevealButton btnRefresh = new()
     {
         Text = "\uE72C", Font = new Font("Segoe MDL2 Assets", 11f),
-        Bordered = true, BaseColor = Theme.Field, Visible = false
+        BaseColor = Theme.Button, Visible = false
     };
     readonly RevealButton btnRegion = new()
     {
-        Text = "Select region...", Bordered = true, BaseColor = Theme.Field, Visible = false
+        Text = "Select region...", BaseColor = Theme.Button, Visible = false
     };
 
     // ---- settings page ----
-    readonly ComboBox cbAudio = new() { DropDownStyle = ComboBoxStyle.DropDownList };
-    readonly ComboBox cbRes   = new() { DropDownStyle = ComboBoxStyle.DropDownList };
-    readonly ComboBox cbFps   = new() { DropDownStyle = ComboBoxStyle.DropDownList };
-    readonly ComboBox cbCodec = new() { DropDownStyle = ComboBoxStyle.DropDownList };
-    readonly TextBox txtFolder = new() { ReadOnly = true };
-    readonly RevealButton btnBrowse = new() { Text = "Browse...", Bordered = true, BaseColor = Theme.Field };
+    readonly RevealCombo cbAudio = new();
+    readonly RevealCombo cbRes = new();
+    readonly RevealCombo cbFps = new();
+    readonly RevealCombo cbCodec = new();
+    readonly FieldBox txtFolder = new();
+    readonly RevealButton btnBrowse = new() { Text = "Browse...", BaseColor = Theme.Button };
     readonly Label lblFree = new() { AutoSize = false, ForeColor = Theme.SubText, BackColor = Color.Transparent };
     readonly CheckBox chkCursor = new() { Text = "Show mouse cursor", Checked = true, AutoSize = true };
     readonly CheckBox chkTray   = new() { Text = "Minimize to tray while recording", Checked = true, AutoSize = true };
@@ -415,7 +708,8 @@ sealed class MainForm : Form
         BuildTitleBar();
         ShowPage(home);
 
-        foreach (var c in new Control[] { tRec, tSource, tVideos, tSettings, btnMin, btnClose, btnBrowse, btnRegion, btnRefresh })
+        foreach (var c in new Control[] { tRec, tSource, tVideos, tSettings, btnMin, btnClose, btnBrowse, btnRegion, btnRefresh,
+                                         cbSource, cbWindow, cbAudio, cbRes, cbFps, cbCodec })
             Reveal.Register(c);
         Application.AddMessageFilter(revealFilter);
 
@@ -537,23 +831,14 @@ sealed class MainForm : Form
         Controls.Add(p);
     }
 
-    static void StyleInput(Control c)
-    {
-        c.BackColor = Theme.Field;
-        c.ForeColor = Color.White;
-        if (c is ComboBox cb) cb.FlatStyle = FlatStyle.Flat;
-        if (c is TextBox tb) tb.BorderStyle = BorderStyle.FixedSingle;
-    }
-
     int AddRow(Panel p, int y, string label, Control c, int width = 330)
     {
         p.Controls.Add(new Label
         {
-            Text = label, Left = 40, Top = y + 5, Width = 160,
+            Text = label, Left = 40, Top = y + 7, Width = 160,
             ForeColor = Color.White, BackColor = Color.Transparent
         });
-        StyleInput(c);
-        c.SetBounds(210, y, width, 28);
+        c.SetBounds(210, y, width, 32);
         p.Controls.Add(c);
         return y + 46;
     }
@@ -570,10 +855,9 @@ sealed class MainForm : Form
             Text = "Details", Left = 40, Top = y + 5, Width = 160,
             ForeColor = Color.White, BackColor = Color.Transparent
         });
-        StyleInput(cbWindow);
-        cbWindow.SetBounds(210, y, 290, 28);
-        btnRefresh.SetBounds(506, y - 1, 34, 30);
-        btnRegion.SetBounds(210, y - 1, 330, 30);
+        cbWindow.SetBounds(210, y, 290, 32);
+        btnRefresh.SetBounds(506, y, 34, 32);
+        btnRegion.SetBounds(210, y, 330, 32);
         pageSource.Controls.AddRange(new Control[] { cbWindow, btnRefresh, btnRegion });
     }
 
@@ -592,11 +876,10 @@ sealed class MainForm : Form
             Text = "Save to", Left = 40, Top = y + 5, Width = 160,
             ForeColor = Color.White, BackColor = Color.Transparent
         });
-        StyleInput(txtFolder);
-        txtFolder.SetBounds(210, y, 240, 28);
-        btnBrowse.SetBounds(458, y - 1, 82, 30);
+        txtFolder.SetBounds(210, y, 240, 32);
+        btnBrowse.SetBounds(458, y, 82, 32);
         pageSettings.Controls.AddRange(new Control[] { txtFolder, btnBrowse });
-        y += 34;
+        y += 38;
         lblFree.SetBounds(210, y, 330, 22);
         pageSettings.Controls.Add(lblFree);
         y += 32;
@@ -707,7 +990,7 @@ sealed class MainForm : Form
                 var kv = line.Split('=', 2);
                 if (kv.Length != 2) continue;
                 string v = kv[1];
-                void Sel(ComboBox c) { if (int.TryParse(v, out int i) && i >= 0 && i < c.Items.Count) c.SelectedIndex = i; }
+                void Sel(RevealCombo c) { if (int.TryParse(v, out int i) && i >= 0 && i < c.Items.Count) c.SelectedIndex = i; }
                 switch (kv[0])
                 {
                     case "folder": if (v.Length > 0) outDir = v; break;
