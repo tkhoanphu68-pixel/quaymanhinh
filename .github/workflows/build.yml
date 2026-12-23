@@ -14,13 +14,30 @@ jobs:
         with:
           dotnet-version: 8.0.x
 
-      # Ban can cai san .NET 8 Desktop Runtime tren may chay (nho, ~55MB)
-      - name: Publish (framework-dependent, nhe)
-        run: dotnet publish ScreenRec.csproj -c Release -r win-x64 --self-contained false -o publish
+      # 1) The app, small version (the PC needs the .NET 8 Desktop Runtime)
+      - name: Publish app (framework-dependent)
+        run: dotnet publish ScreenRec.csproj -c Release -r win-x64 -p:Platform=x64 --self-contained false -o publish
 
-      # Ban tu chua runtime, khong can cai gi them (nang hon)
-      - name: Publish (self-contained)
-        run: dotnet publish ScreenRec.csproj -c Release -r win-x64 --self-contained true -o publish-selfcontained
+      # 2) The app with the runtime inside (runs on any Windows 10/11 PC) -> goes into the installer
+      - name: Publish app (self-contained)
+        run: dotnet publish ScreenRec.csproj -c Release -r win-x64 -p:Platform=x64 --self-contained true -o publish-selfcontained
+
+      - name: Pack installer payload
+        shell: pwsh
+        run: Compress-Archive -Path "publish-selfcontained\*" -DestinationPath payload.zip -Force
+
+      # 3) The installer (.NET Framework 4.8 is already part of Windows 10, nothing to install)
+      - name: Build installer
+        run: dotnet build Installer/Installer.csproj -c Release -o installer-out
+
+      - name: Append payload to installer
+        shell: pwsh
+        run: ./Installer/append-payload.ps1 -Exe installer-out/ScreenRec-Setup.exe -Zip payload.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ScreenRec-Setup
+          path: installer-out/ScreenRec-Setup.exe
 
       - uses: actions/upload-artifact@v4
         with:
