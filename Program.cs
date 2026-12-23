@@ -953,6 +953,10 @@ sealed class MainForm : Form
         Font = new Font("Segoe UI", 10f);
         DoubleBuffered = true;
 
+        // the app icon (taskbar + tray)
+        try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+        if (Icon != null) tray.Icon = Icon;
+
         cbSource.Items.AddRange(new object[] { "Full screen", "Region (drag to select)", "Window" });
         cbSource.SelectedIndex = 0;
         cbAudio.Items.AddRange(new object[] { "System audio only", "System audio + Microphone", "No audio" });
@@ -1022,10 +1026,13 @@ sealed class MainForm : Form
 
         var iconFont = new Font("Segoe MDL2 Assets", 10f);
         var titleFont = new Font("Segoe UI", 9f);
+        Icon smallIcon = null;
+        try { if (Icon != null) smallIcon = new Icon(Icon, 16, 16); } catch { }
         titleBar.Paint += (_, e) =>
         {
             const TextFormatFlags F = TextFormatFlags.NoPadding | TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine;
-            TextRenderer.DrawText(e.Graphics, "\uE714", iconFont, new Rectangle(12, 0, 22, TITLE_H), Theme.Accent, F);
+            if (smallIcon != null) e.Graphics.DrawIcon(smallIcon, 12, (TITLE_H - 16) / 2);
+            else TextRenderer.DrawText(e.Graphics, "\uE714", iconFont, new Rectangle(12, 0, 22, TITLE_H), Theme.Accent, F);
             TextRenderer.DrawText(e.Graphics, "ScreenRec", titleFont, new Rectangle(38, 0, 300, TITLE_H), Color.White, F);
         };
         titleBar.MouseDown += (_, e) =>
