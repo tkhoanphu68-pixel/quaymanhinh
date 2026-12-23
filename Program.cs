@@ -20,7 +20,36 @@ static class Theme
 {
     public static readonly Color Bg      = Color.Black;
     public static readonly Color Frame   = Color.FromArgb(64, 64, 64);
-    public static readonly Color Accent  = Color.FromArgb(222, 38, 72);
+    public static Color Accent = Color.FromArgb(222, 38, 72);
+    public static bool BlurOn;
+
+    public static Color Shade(Color c, double f) =>
+        Color.FromArgb(c.A, (int)(c.R * f), (int)(c.G * f), (int)(c.B * f));
+
+    public static Color Mix(Color a, Color b, double t) =>
+        Color.FromArgb((int)(a.R + (b.R - a.R) * t), (int)(a.G + (b.G - a.G) * t), (int)(a.B + (b.B - a.B) * t));
+
+    // Dark tint used behind the blur: black with a hint of the accent colour
+    public static Color BlurTint() => Mix(Color.Black, Accent, 0.12);
+
+    // Fill a background. With blur ON the "black" background must stay transparent (alpha 0)
+    // so the blurred desktop shows through; any other colour is painted normally.
+    public static void FillBg(Graphics g, Rectangle r, Color c)
+    {
+        if (BlurOn && c.ToArgb() == Bg.ToArgb())
+        {
+            var old = g.CompositingMode;
+            g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
+            using var clear = new SolidBrush(Color.FromArgb(0, 0, 0, 0));
+            g.FillRectangle(clear, r);
+            g.CompositingMode = old;
+        }
+        else
+        {
+            using var b = new SolidBrush(c);
+            g.FillRectangle(b, r);
+        }
+    }
     public static readonly Color Field   = Color.FromArgb(32, 32, 32);
     public static readonly Color Button  = Color.FromArgb(51, 51, 51);
     public static readonly Color SubText = Color.FromArgb(175, 175, 175);
@@ -146,9 +175,9 @@ sealed class Tile : Control
         var g = e.Graphics;
         bool on = Enabled;
 
-        Color back = filled ? Color.FromArgb(170, 24, 52) : Theme.Bg;
-        if (pressed && on) back = filled ? Color.FromArgb(140, 18, 42) : Color.FromArgb(24, 24, 24);
-        using (var b = new SolidBrush(back)) g.FillRectangle(b, ClientRectangle);
+        Color back = filled ? Theme.Shade(Theme.Accent, 0.76) : Theme.Bg;
+        if (pressed && on) back = filled ? Theme.Shade(Theme.Accent, 0.58) : Color.FromArgb(24, 24, 24);
+        Theme.FillBg(g, ClientRectangle, back);
 
         // Reveal light: background glow on the hovered tile, border glow on every tile near the cursor
         if (on && Reveal.Active(this))
@@ -204,7 +233,7 @@ sealed class RevealButton : Control
             back = PressColor ?? Color.FromArgb(Math.Min(255, BaseColor.R + 45), Math.Min(255, BaseColor.G + 45), Math.Min(255, BaseColor.B + 45));
         else if (hot && on && HoverColor.HasValue)
             back = HoverColor.Value;
-        using (var b = new SolidBrush(back)) g.FillRectangle(b, ClientRectangle);
+        Theme.FillBg(g, ClientRectangle, back);
 
         if (Bordered)
         {
@@ -293,6 +322,217 @@ sealed class RegionForm : Form
     }
 }
 
+
+
+// ===================== Windows 10 acrylic / blur-behind =====================
+static class Blur
+{
+    public const int Off = 0, TransparentGradient = 2, BlurBehind = 3, Acrylic = 4;
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct AccentPolicy { public int AccentState, AccentFlags, GradientColor, AnimationId; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct WcaData { public int Attribute; public IntPtr Data; public int SizeOfData; }
+
+    [DllImport("user32.dll")]
+    static extern int SetWindowCompositionAttribute(IntPtr hwnd, ref WcaData data);
+
+    // state: Off / BlurBehind / Acrylic.  tint is blended on top of the blur, alpha 0-255.
+    public static void Set(IntPtr hwnd, int state, Color tint, int alpha)
+    {
+        var accent = new AccentPolicy
+        {
+            AccentState = state,
+            AccentFlags = state == Off ? 0 : 2,
+            GradientColor = state == Off ? 0 : unchecked((alpha << 24) | (tint.B << 16) | (tint.G << 8) | tint.R),
+            AnimationId = 0
+        };
+        int size = Marshal.SizeOf(accent);
+        IntPtr ptr = Marshal.AllocHGlobal(size);
+        try
+        {
+            Marshal.StructureToPtr(accent, ptr, false);
+            var data = new WcaData { Attribute = 19 /* WCA_ACCENT_POLICY */, Data = ptr, SizeOfData = size };
+            SetWindowCompositionAttribute(hwnd, ref data);
+        }
+        catch { /* API not available: window simply stays opaque */ }
+        finally { Marshal.FreeHGlobal(ptr); }
+    }
+}
+
+// ============================ On / Off switch ============================
+sealed class ToggleSwitch : Control
+{
+    bool on, hot;
+    public event EventHandler CheckedChanged;
+
+    public bool Checked
+    {
+        get => on;
+        set { if (on == value) return; on = value; Invalidate(); CheckedChanged?.Invoke(this, EventArgs.Empty); }
+    }
+
+    public ToggleSwitch()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
+        Size = new Size(110, 28);
+        Cursor = Cursors.Hand;
+        TabStop = true;
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { hot = true;  Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hot = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnClick(EventArgs e) { Focus(); Checked = !on; base.OnClick(e); }
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) Checked = !on;
+        base.OnKeyDown(e);
+    }
+
+    static System.Drawing.Drawing2D.GraphicsPath Stadium(RectangleF r)
+    {
+        var p = new System.Drawing.Drawing2D.GraphicsPath();
+        float d = r.Height;
+        p.AddArc(r.X, r.Y, d, d, 90, 180);
+        p.AddArc(r.Right - d, r.Y, d, d, 270, 180);
+        p.CloseFigure();
+        return p;
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        Theme.FillBg(g, ClientRectangle, Theme.Bg);
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+
+        if (on)
+        {
+            using var path = Stadium(new RectangleF(2, 4, 40, 20));
+            using var b = new SolidBrush(Theme.Accent);
+            g.FillPath(b, path);
+            g.FillEllipse(Brushes.White, 42 - 7 - 10, 9, 10, 10);
+        }
+        else
+        {
+            using var path = Stadium(new RectangleF(3, 5, 38, 18));
+            using var pen = new Pen(hot ? Color.White : Color.FromArgb(200, 200, 200), 2);
+            g.DrawPath(pen, path);
+            g.FillEllipse(Brushes.White, 9, 9, 10, 10);
+        }
+
+        TextRenderer.DrawText(g, on ? "On" : "Off", Font, new Rectangle(52, 0, 56, Height), Color.White,
+            TextFormatFlags.NoPadding | TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+    }
+}
+
+// ============================ Accent colour grid ============================
+sealed class SwatchPicker : Control
+{
+    public static readonly Color[] Palette =
+    {
+        Color.FromArgb(222, 38, 72),  Color.FromArgb(255, 185, 0),  Color.FromArgb(247, 99, 12),  Color.FromArgb(234, 67, 0),
+        Color.FromArgb(232, 17, 35),  Color.FromArgb(227, 0, 140),  Color.FromArgb(191, 0, 119),  Color.FromArgb(136, 23, 152),
+        Color.FromArgb(116, 77, 169), Color.FromArgb(0, 120, 215),  Color.FromArgb(0, 99, 177),   Color.FromArgb(0, 153, 188),
+        Color.FromArgb(0, 178, 148),  Color.FromArgb(0, 204, 106),  Color.FromArgb(16, 124, 16),  Color.FromArgb(118, 118, 118)
+    };
+    const int S = 28, G = 8, COLS = 8;
+    int hotIdx = -1;
+    Color value = Theme.Accent;
+
+    public event EventHandler ValueChanged;
+    public Color Value { get => value; set { this.value = value; Invalidate(); } }
+
+    public SwatchPicker()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        Cursor = Cursors.Hand;
+        Size = new Size(COLS * (S + G) - G + 8, 2 * (S + G) - G + 8);
+    }
+
+    Rectangle CellRect(int i) => new(4 + (i % COLS) * (S + G), 4 + (i / COLS) * (S + G), S, S);
+
+    int HitTest(Point p)
+    {
+        for (int i = 0; i < Palette.Length; i++)
+            if (CellRect(i).Contains(p)) return i;
+        return -1;
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        int h = HitTest(e.Location);
+        if (h != hotIdx) { hotIdx = h; Invalidate(); }
+        base.OnMouseMove(e);
+    }
+    protected override void OnMouseLeave(EventArgs e) { hotIdx = -1; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseClick(MouseEventArgs e)
+    {
+        int i = HitTest(e.Location);
+        if (e.Button == MouseButtons.Left && i >= 0)
+        {
+            value = Palette[i];
+            Invalidate();
+            ValueChanged?.Invoke(this, EventArgs.Empty);
+        }
+        base.OnMouseClick(e);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        Theme.FillBg(g, ClientRectangle, Theme.Bg);
+        for (int i = 0; i < Palette.Length; i++)
+        {
+            var r = CellRect(i);
+            using (var b = new SolidBrush(Palette[i])) g.FillRectangle(b, r);
+
+            bool selected = Palette[i].ToArgb() == value.ToArgb();
+            if (selected || i == hotIdx)
+            {
+                using var pen = new Pen(selected ? Color.White : Color.FromArgb(170, 170, 170), 2);
+                g.DrawRectangle(pen, r.X - 3, r.Y - 3, r.Width + 5, r.Height + 5);
+            }
+        }
+    }
+}
+
+// ========================= Pivot header (text tab) =========================
+sealed class PivotTab : Control
+{
+    static readonly Font F = new("Segoe UI", 12f);
+    bool hot, active;
+    public bool Active { get => active; set { active = value; Invalidate(); } }
+
+    public PivotTab()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        Cursor = Cursors.Hand;
+        TabStop = false;
+    }
+
+    protected override void OnTextChanged(EventArgs e) { Invalidate(); base.OnTextChanged(e); }
+    protected override void OnMouseEnter(EventArgs e) { hot = true;  Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hot = false; Invalidate(); base.OnMouseLeave(e); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        Theme.FillBg(g, ClientRectangle, Theme.Bg);
+        Color c = active ? Color.White : (hot ? Color.FromArgb(220, 220, 220) : Color.FromArgb(150, 150, 150));
+        TextRenderer.DrawText(g, Text, F, new Rectangle(0, 0, Width, Height - 6), c,
+            TextFormatFlags.NoPadding | TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+        if (active)
+        {
+            int w = TextRenderer.MeasureText(Text, F, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding).Width;
+            using var b = new SolidBrush(Theme.Accent);
+            g.FillRectangle(b, 0, Height - 3, w, 3);
+        }
+    }
+}
 
 // ====================== Windows 10 style ComboBox ======================
 sealed class ComboItems
@@ -416,7 +656,7 @@ sealed class RevealCombo : Control
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
-        g.Clear(Theme.Bg);
+        Theme.FillBg(g, ClientRectangle, Theme.Bg);
 
         Color border = open ? Theme.Accent
                      : hot ? Color.FromArgb(235, 235, 235)
@@ -461,7 +701,7 @@ sealed class DropList : Form
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.Manual;
         Bounds = bounds;
-        BackColor = Color.FromArgb(38, 38, 38);
+        BackColor = Theme.BlurOn ? Color.Black : Color.FromArgb(38, 38, 38);
         DoubleBuffered = true;
         KeyPreview = true;
     }
@@ -475,6 +715,12 @@ sealed class DropList : Form
             cp.ExStyle |= 0x80;         // WS_EX_TOOLWINDOW (not in Alt-Tab)
             return cp;
         }
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        if (Theme.BlurOn) Blur.Set(Handle, Blur.Acrylic, Theme.BlurTint(), 0xB4);
     }
 
     int Rows => ClientSize.Height / itemH;
@@ -533,7 +779,7 @@ sealed class DropList : Form
             var rc = new Rectangle(0, r * itemH, Width, itemH);
 
             Color? bg = null;
-            if (i == selected) bg = i == hover ? Color.FromArgb(125, 12, 36) : Color.FromArgb(92, 0, 20);
+            if (i == selected) bg = i == hover ? Theme.Shade(Theme.Accent, 0.58) : Theme.Shade(Theme.Accent, 0.42);
             else if (i == hover) bg = Color.FromArgb(72, 72, 72);
             if (bg.HasValue) { using var b = new SolidBrush(bg.Value); g.FillRectangle(b, rc); }
 
@@ -576,7 +822,7 @@ sealed class FieldBox : Control
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
-        g.Clear(Theme.Bg);
+        Theme.FillBg(g, ClientRectangle, Theme.Bg);
         using (var pen = new Pen(Color.FromArgb(110, 110, 110), 2))
             g.DrawRectangle(pen, 1, 1, Width - 3, Height - 3);
         TextRenderer.DrawText(g, Text, Font, new Rectangle(12, 0, Width - 24, Height), Color.White,
@@ -595,6 +841,8 @@ sealed class MainForm : Form
     [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
     [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
     const int WM_HOTKEY = 0x0312;
+    const int WM_ENTERSIZEMOVE = 0x0231;
+    const int WM_EXITSIZEMOVE = 0x0232;
     const int WM_NCLBUTTONDOWN = 0xA1;
     const int HTCAPTION = 2;
     const int HOTKEY_ID = 1;
@@ -650,6 +898,20 @@ sealed class MainForm : Form
     readonly Label lblFree = new() { AutoSize = false, ForeColor = Theme.SubText, BackColor = Color.Transparent };
     readonly CheckBox chkCursor = new() { Text = "Show mouse cursor", Checked = true, AutoSize = true };
     readonly CheckBox chkTray   = new() { Text = "Minimize to tray while recording", Checked = true, AutoSize = true };
+
+    // ---- settings: tabs + personalization ----
+    readonly PivotTab tabRec = new() { Text = "Recording", Active = true };
+    readonly PivotTab tabPers = new() { Text = "Personalization" };
+    readonly Surface panelRec = new();
+    readonly Surface panelPers = new();
+    readonly SwatchPicker swatches = new();
+    readonly RevealButton btnCustom = new() { Text = "Custom color...", BaseColor = Theme.Button };
+    readonly ToggleSwitch tglBlur = new();
+    readonly Label lblBlurDesc = new()
+    {
+        Text = "Acrylic blur behind the window. A lighter blur is used while you drag the window so it stays smooth.",
+        ForeColor = Theme.SubText, BackColor = Color.Transparent, Font = new Font("Segoe UI", 9.5f)
+    };
 
     readonly System.Windows.Forms.Timer timer = new() { Interval = 500 };
     readonly NotifyIcon tray = new() { Icon = SystemIcons.Application, Text = "ScreenRec" };
@@ -709,7 +971,7 @@ sealed class MainForm : Form
         ShowPage(home);
 
         foreach (var c in new Control[] { tRec, tSource, tVideos, tSettings, btnMin, btnClose, btnBrowse, btnRegion, btnRefresh,
-                                         cbSource, cbWindow, cbAudio, cbRes, cbFps, cbCodec })
+                                         cbSource, cbWindow, cbAudio, cbRes, cbFps, cbCodec, btnCustom })
             Reveal.Register(c);
         Application.AddMessageFilter(revealFilter);
 
@@ -721,6 +983,11 @@ sealed class MainForm : Form
         btnBrowse.Click += (_, _) => BrowseFolder();
         btnRegion.Click += (_, _) => PickRegion();
         btnRefresh.Click += (_, _) => RefreshWindows();
+        tabRec.Click += (_, _) => ShowSettingsTab(0);
+        tabPers.Click += (_, _) => ShowSettingsTab(1);
+        swatches.ValueChanged += (_, _) => SetAccent(swatches.Value);
+        btnCustom.Click += (_, _) => PickCustomColor();
+        tglBlur.CheckedChanged += (_, _) => { Theme.BlurOn = tglBlur.Checked; ApplyBlur(); Invalidate(true); };
         btnMin.Click += (_, _) => WindowState = FormWindowState.Minimized;
         btnClose.Click += (_, _) => Close();
         cbSource.SelectedIndexChanged += (_, _) => { UpdateSourceUi(); UpdateSummary(); };
@@ -864,24 +1131,34 @@ sealed class MainForm : Form
     void BuildSettingsPage()
     {
         BuildPage(pageSettings, "Settings");
-        int y = 90;
-        y = AddRow(pageSettings, y, "Audio", cbAudio);
-        y = AddRow(pageSettings, y, "Resolution", cbRes);
-        y = AddRow(pageSettings, y, "Frame rate (FPS)", cbFps);
-        y = AddRow(pageSettings, y, "Video codec", cbCodec);
 
-        // Save location
-        pageSettings.Controls.Add(new Label
+        tabRec.SetBounds(40, 68, 92, 34);
+        tabPers.SetBounds(148, 68, 140, 34);
+        pageSettings.Controls.AddRange(new Control[] { tabRec, tabPers });
+
+        panelRec.SetBounds(0, 112, W - 2, 336);
+        panelPers.SetBounds(0, 112, W - 2, 336);
+        panelRec.BackColor = panelPers.BackColor = Theme.Bg;
+        pageSettings.Controls.AddRange(new Control[] { panelRec, panelPers });
+
+        // ---------- Recording ----------
+        int y = 8;
+        y = AddRow(panelRec, y, "Audio", cbAudio);
+        y = AddRow(panelRec, y, "Resolution", cbRes);
+        y = AddRow(panelRec, y, "Frame rate (FPS)", cbFps);
+        y = AddRow(panelRec, y, "Video codec", cbCodec);
+
+        panelRec.Controls.Add(new Label
         {
-            Text = "Save to", Left = 40, Top = y + 5, Width = 160,
+            Text = "Save to", Left = 40, Top = y + 7, Width = 160,
             ForeColor = Color.White, BackColor = Color.Transparent
         });
         txtFolder.SetBounds(210, y, 240, 32);
         btnBrowse.SetBounds(458, y, 82, 32);
-        pageSettings.Controls.AddRange(new Control[] { txtFolder, btnBrowse });
+        panelRec.Controls.AddRange(new Control[] { txtFolder, btnBrowse });
         y += 38;
         lblFree.SetBounds(210, y, 330, 22);
-        pageSettings.Controls.Add(lblFree);
+        panelRec.Controls.Add(lblFree);
         y += 32;
 
         foreach (var c in new[] { chkCursor, chkTray })
@@ -889,9 +1166,60 @@ sealed class MainForm : Form
             c.ForeColor = Color.White;
             c.BackColor = Color.Transparent;
             c.Left = 40; c.Top = y;
-            pageSettings.Controls.Add(c);
+            panelRec.Controls.Add(c);
             y += 32;
         }
+
+        // ---------- Personalization ----------
+        panelPers.Controls.Add(new Label
+        {
+            Text = "Accent color", Left = 40, Top = 14, Width = 160,
+            ForeColor = Color.White, BackColor = Color.Transparent
+        });
+        swatches.Location = new Point(206, 8);
+        btnCustom.SetBounds(210, 90, 160, 32);
+
+        panelPers.Controls.Add(new Label
+        {
+            Text = "Blur background", Left = 40, Top = 151, Width = 160,
+            ForeColor = Color.White, BackColor = Color.Transparent
+        });
+        tglBlur.Location = new Point(210, 146);
+        lblBlurDesc.SetBounds(210, 184, 520, 44);
+        panelPers.Controls.AddRange(new Control[] { swatches, btnCustom, tglBlur, lblBlurDesc });
+
+        ShowSettingsTab(0);
+    }
+
+    void ShowSettingsTab(int i)
+    {
+        panelRec.Visible = i == 0;
+        panelPers.Visible = i == 1;
+        tabRec.Active = i == 0;
+        tabPers.Active = i == 1;
+        Reveal.Clear();
+    }
+
+    void SetAccent(Color c)
+    {
+        Theme.Accent = c;
+        swatches.Value = c;
+        if (Theme.BlurOn) ApplyBlur();
+        Invalidate(true);
+    }
+
+    void PickCustomColor()
+    {
+        using var d = new ColorDialog { Color = Theme.Accent, FullOpen = true, AnyColor = true };
+        if (d.ShowDialog(this) == DialogResult.OK) SetAccent(d.Color);
+    }
+
+    // Acrylic when idle, lighter blur-behind while the window is being dragged (acrylic makes dragging laggy)
+    void ApplyBlur(bool dragging = false)
+    {
+        if (!IsHandleCreated) return;
+        if (!Theme.BlurOn) { Blur.Set(Handle, Blur.Off, Color.Black, 0); return; }
+        Blur.Set(Handle, dragging ? Blur.BlurBehind : Blur.Acrylic, Theme.BlurTint(), 0xB4);
     }
 
     void ShowPage(Panel target)
@@ -1000,6 +1328,10 @@ sealed class MainForm : Form
                     case "codec": Sel(cbCodec); break;
                     case "cursor": chkCursor.Checked = v == "1"; break;
                     case "tray": chkTray.Checked = v == "1"; break;
+                    case "accent":
+                        if (int.TryParse(v, out int ac)) { Theme.Accent = Color.FromArgb(255, Color.FromArgb(ac)); swatches.Value = Theme.Accent; }
+                        break;
+                    case "blur": tglBlur.Checked = v == "1"; break;
                 }
             }
         }
@@ -1015,7 +1347,8 @@ sealed class MainForm : Form
             {
                 $"folder={outDir}", $"audio={cbAudio.SelectedIndex}", $"res={cbRes.SelectedIndex}",
                 $"fps={cbFps.SelectedIndex}", $"codec={cbCodec.SelectedIndex}",
-                $"cursor={(chkCursor.Checked ? 1 : 0)}", $"tray={(chkTray.Checked ? 1 : 0)}"
+                $"cursor={(chkCursor.Checked ? 1 : 0)}", $"tray={(chkTray.Checked ? 1 : 0)}",
+                $"accent={Theme.Accent.ToArgb()}", $"blur={(Theme.BlurOn ? 1 : 0)}"
             });
         }
         catch { }
@@ -1025,6 +1358,7 @@ sealed class MainForm : Form
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
+        ApplyBlur();
         if (!RegisterHotKey(Handle, HOTKEY_ID, 0, VK_F9))
             lblStatus.Text = "Could not register F9 (another app is using it)";
     }
@@ -1032,6 +1366,8 @@ sealed class MainForm : Form
     protected override void WndProc(ref Message m)
     {
         if (m.Msg == WM_HOTKEY && m.WParam.ToInt32() == HOTKEY_ID) Toggle();
+        else if (m.Msg == WM_ENTERSIZEMOVE && Theme.BlurOn) ApplyBlur(true);   // drag starts: cheap blur
+        else if (m.Msg == WM_EXITSIZEMOVE && Theme.BlurOn) ApplyBlur(false);   // drag ends: acrylic again
         base.WndProc(ref m);
     }
 
