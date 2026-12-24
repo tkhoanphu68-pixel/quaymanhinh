@@ -22,6 +22,9 @@ jobs:
           "VER=$((Get-Content VERSION).Trim()).$n" >> $env:GITHUB_ENV
       - run: dotnet publish ScreenRec.csproj -c Release -r win-x64 -p:Platform=x64 --self-contained true -p:Version=${{ env.VER }} -o app
       - run: dotnet build Installer/Installer.csproj -c Release -p:Version=${{ env.VER }} -o setup
+      - name: Include native x64 runtime for ScreenRecorderLib
+        shell: pwsh
+        run: ./Installer/copy-runtime.ps1 -AppDir app -Required
       - name: Sign, pack, sign installer
         shell: pwsh
         run: |
@@ -37,6 +40,29 @@ jobs:
           Compress-Archive -Path "app\*" -DestinationPath payload.zip -Force
           ./Installer/append-payload.ps1 -Exe setup/ScreenRec-Setup.exe -Zip payload.zip
           Sign @("setup/ScreenRec-Setup.exe")
+      - name: Test packaged ScreenRec startup on Windows
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $probe = Join-Path $env:RUNNER_TEMP "screenrec-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          Expand-Archive -LiteralPath payload.zip -DestinationPath $probe -Force
+          $files = 'ScreenRec.exe','ScreenRec.dll','ScreenRecorderLib.dll','hostfxr.dll','coreclr.dll','System.Windows.Forms.dll',
+                   'msvcp140.dll','concrt140.dll','vcruntime140.dll','vcruntime140_1.dll'
+          foreach ($name in $files) {
+            if (!(Test-Path -LiteralPath (Join-Path $probe $name) -PathType Leaf)) { throw "Missing in installer payload: $name" }
+          }
+          $exe = Join-Path $probe 'ScreenRec.exe'
+          $process = Start-Process -FilePath $exe -WorkingDirectory $probe -ArgumentList '--smoke-test' -PassThru
+          if (!$process.WaitForExit(30000)) {
+            $process.Kill()
+            throw 'ScreenRec window did not finish its startup test in 30 seconds.'
+          }
+          if ($process.ExitCode -ne 0) {
+            $log = Join-Path $env:APPDATA 'ScreenRec\smoke-test.log'
+            if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 35 }
+            throw "ScreenRec startup failed, exit code $($process.ExitCode)"
+          }
       - name: Publish release
         shell: pwsh
         env: { GH_TOKEN: "${{ github.token }}" }
