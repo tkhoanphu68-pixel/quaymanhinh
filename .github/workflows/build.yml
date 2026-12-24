@@ -1,50 +1,31 @@
-name: Build ScreenRec
-
-on:
-  push:
-  workflow_dispatch:
-
+name: Build ScreenRec 2
+on: [push, workflow_dispatch]
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      PFX: ${{ secrets.SIGN_PFX_BASE64 }}
+      PFXPASS: ${{ secrets.SIGN_PFX_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 8.0.x
-
-      # 1) The app, small version (the PC needs the .NET 8 Desktop Runtime)
-      - name: Publish app (framework-dependent)
-        run: dotnet publish ScreenRec.csproj -c Release -r win-x64 -p:Platform=x64 --self-contained false -o publish
-
-      # 2) The app with the runtime inside (runs on any Windows 10/11 PC) -> goes into the installer
-      - name: Publish app (self-contained)
-        run: dotnet publish ScreenRec.csproj -c Release -r win-x64 -p:Platform=x64 --self-contained true -o publish-selfcontained
-
-      - name: Pack installer payload
+        with: { dotnet-version: 8.0.x }
+      - run: dotnet publish ScreenRec.csproj -c Release -r win-x64 -p:Platform=x64 --self-contained true -o app
+      - run: dotnet build Installer/Installer.csproj -c Release -o setup
+      - name: Sign, pack, sign installer
         shell: pwsh
-        run: Compress-Archive -Path "publish-selfcontained\*" -DestinationPath payload.zip -Force
-
-      # 3) The installer (.NET Framework 4.8 is already part of Windows 10, nothing to install)
-      - name: Build installer
-        run: dotnet build Installer/Installer.csproj -c Release -o installer-out
-
-      - name: Append payload to installer
-        shell: pwsh
-        run: ./Installer/append-payload.ps1 -Exe installer-out/ScreenRec-Setup.exe -Zip payload.zip
-
+        run: |
+          Copy-Item setup/ScreenRec-Setup.exe app/Uninstall.exe
+          function Sign($files) {
+            if (-not $env:PFX) { Write-Host "No certificate: not signed"; return }
+            [IO.File]::WriteAllBytes("cert.pfx", [Convert]::FromBase64String($env:PFX))
+            $tool = (Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Select-Object -Last 1).FullName
+            & $tool sign /f cert.pfx /p $env:PFXPASS /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $files
+            if ($LASTEXITCODE) { throw "signing failed" }
+          }
+          Sign @("app/ScreenRec.exe", "app/ScreenRec.dll", "app/Uninstall.exe")
+          Compress-Archive -Path "app\*" -DestinationPath payload.zip -Force
+          ./Installer/append-payload.ps1 -Exe setup/ScreenRec-Setup.exe -Zip payload.zip
+          Sign @("setup/ScreenRec-Setup.exe")
       - uses: actions/upload-artifact@v4
-        with:
-          name: ScreenRec-Setup
-          path: installer-out/ScreenRec-Setup.exe
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ScreenRec-nhe
-          path: publish
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ScreenRec-chay-ngay
-          path: publish-selfcontained
+        with: { name: ScreenRec-Setup-2.0.0, path: setup/ScreenRec-Setup.exe }
