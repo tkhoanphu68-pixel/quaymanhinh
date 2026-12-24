@@ -245,7 +245,7 @@ namespace ScreenRecSetup
             {
                 var p = PointToClient(MousePosition);
                 if (hot && !pressed) Reveal.FillGlow(g, p, Dpi.P(90), 38);
-                Reveal.BorderGlow(g, ClientRectangle, p, Dpi.P(90), 170, 1);
+                if (hot) Reveal.BorderGlow(g, ClientRectangle, p, Dpi.P(90), 170, 1);
             }
 
             TextRenderer.DrawText(g, Text, Font, ClientRectangle,
@@ -497,7 +497,7 @@ namespace ScreenRecSetup
                     Reveal.FillGlow(g, lastPt, Dpi.P(100), 36);
                     g.ResetClip();
                 }
-                if (hover >= 0) Reveal.BorderGlow(g, rc, lastPt, Dpi.P(80), 170, 1);
+                if (i == hover) Reveal.BorderGlow(g, rc, lastPt, Dpi.P(80), 170, 1);
                 TextRenderer.DrawText(g, items[i], ItemFont, new Rectangle(Dpi.P(10), rc.Y, Width - Dpi.P(20), rowH), Color.White,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding |
                     TextFormatFlags.SingleLine | TextFormatFlags.PathEllipsis);
