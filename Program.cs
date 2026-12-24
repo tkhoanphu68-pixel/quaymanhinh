@@ -270,7 +270,7 @@ sealed class Tile : Control
                 Reveal.FillGlow(g, p, Reveal.Radius, Math.Max(1, (int)((filled ? 55 : 36) * hover)));
                 g.ResetClip();
             }
-            Reveal.BorderGlow(g, face, p, Reveal.Radius, filled ? 170 : 200, hot ? 2 : 1);
+            if (hot) Reveal.BorderGlow(g, face, p, Reveal.Radius, filled ? 170 : 200, hot ? 2 : 1);
         }
 
         Color iconCol  = !on ? Color.FromArgb(90, 90, 90) : (filled ? Color.White : Theme.Accent);
@@ -331,7 +331,7 @@ sealed class RevealButton : Control
         {
             var p = PointToClient(MousePosition);
             if (hot && !pressed) Reveal.FillGlow(g, p, 90, 40);
-            Reveal.BorderGlow(g, ClientRectangle, p, 90, 180, 1);
+            if (hot) Reveal.BorderGlow(g, ClientRectangle, p, 90, 180, 1);
         }
 
         TextRenderer.DrawText(g, Text, Font, ClientRectangle,
@@ -936,7 +936,7 @@ sealed class DropList : Form
                 g.ResetClip();
             }
 
-            if (hover >= 0) Reveal.BorderGlow(g, rc, lastPt, 80, 170, 1);
+            if (i == hover) Reveal.BorderGlow(g, rc, lastPt, 80, 170, 1);
             TextRenderer.DrawText(g, items[i], ItemFont, new Rectangle(12, rc.Y, Width - 28, itemH), Color.White,
                 TextFormatFlags.NoPadding | TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
                 TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
