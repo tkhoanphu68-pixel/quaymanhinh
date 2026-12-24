@@ -413,7 +413,7 @@ sealed class RegionForm : Form
 // ===================== Windows 10 acrylic / blur-behind =====================
 static class Blur
 {
-    public const int Off = 0, TransparentGradient = 2, BlurBehind = 3, Acrylic = 4;
+    public const int Off = 0, Acrylic = 4;
 
     [StructLayout(LayoutKind.Sequential)]
     struct AccentPolicy { public int AccentState, AccentFlags, GradientColor, AnimationId; }
@@ -424,7 +424,7 @@ static class Blur
     [DllImport("user32.dll")]
     static extern int SetWindowCompositionAttribute(IntPtr hwnd, ref WcaData data);
 
-    // state: Off / BlurBehind / Acrylic.  tint is blended on top of the blur, alpha 0-255.
+    // state: Off / Acrylic.  tint is blended on top of the blur, alpha 0-255.
     public static void Set(IntPtr hwnd, int state, Color tint, int alpha)
     {
         var accent = new AccentPolicy
@@ -993,14 +993,10 @@ sealed class MainForm : Form
     [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr hWnd, int id, uint mods, uint vk);
     [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr hWnd, int id);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hWnd, out RECT r);
-    [DllImport("user32.dll")] static extern bool ReleaseCapture();
-    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
     [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
     const int WM_HOTKEY = 0x0312;
     const int WM_ENTERSIZEMOVE = 0x0231;
     const int WM_EXITSIZEMOVE = 0x0232;
-    const int WM_NCLBUTTONDOWN = 0xA1;
-    const int HTCAPTION = 2;
     const int HOTKEY_ID = 1;
     const uint VK_F9 = 0x78;
 
@@ -1068,7 +1064,7 @@ sealed class MainForm : Form
     readonly OpacitySlider sldOpacity = new();
     readonly Label lblBlurDesc = new()
     {
-        Text = "Acrylic blur behind the window. A lighter blur is used while dragging the window or recording.",
+        Text = "Keep the Acrylic background while moving the window and recording.",
         ForeColor = Theme.SubText, BackColor = Color.Transparent, Font = new Font("Segoe UI", 9.5f)
     };
 
@@ -1177,16 +1173,6 @@ sealed class MainForm : Form
     }
 
     // ------------------------------ Layout ------------------------------
-    void DragWindow()
-    {
-        // Let the system move the window. WM_ENTERSIZEMOVE / WM_EXITSIZEMOVE
-        // switch the backdrop without a nested DoEvents loop on the UI thread.
-        var p = Cursor.Position;
-        ReleaseCapture();
-        SendMessage(Handle, WM_NCLBUTTONDOWN, (IntPtr)HTCAPTION,
-            (IntPtr)((p.X & 0xffff) | (p.Y << 16)));
-    }
-
     void BuildTitleBar()
     {
         titleBar.SetBounds(1, 1, W - 2, TITLE_H);
@@ -1207,10 +1193,10 @@ sealed class MainForm : Form
             else TextRenderer.DrawText(e.Graphics, "\uE714", iconFont, new Rectangle(12, 0, 22, TITLE_H), Theme.Accent, F);
             TextRenderer.DrawText(e.Graphics, "ScreenRec", titleFont, new Rectangle(38, 0, 300, TITLE_H), Color.White, F);
         };
+        var drag = new WindowDrag(this, titleBar);
         titleBar.MouseDown += (_, e) =>
         {
-            if (e.Button != MouseButtons.Left) return;
-            DragWindow();
+            if (e.Button == MouseButtons.Left) drag.Begin(e.Location, Theme.BlurOn);
         };
 
         btnClose.SetBounds(W - 2 - 46, 0, 46, TITLE_H);
@@ -1476,12 +1462,12 @@ sealed class MainForm : Form
         if (d.ShowDialog(this) == DialogResult.OK) SetAccent(d.Color);
     }
 
-    // Use the lighter backdrop during capture and native window moves.
-    void ApplyBlur(bool dragging = false)
+    // Apply the selected backdrop only on handle creation and theme changes.
+    void ApplyBlur()
     {
         if (!IsHandleCreated) return;
         if (!Theme.BlurOn) { Blur.Set(Handle, Blur.Off, Color.Black, 0); return; }
-        Blur.Set(Handle, dragging || recording ? Blur.BlurBehind : Blur.Acrylic, Theme.BlurTint(), Theme.Opacity * 255 / 100);
+        Blur.Set(Handle, Blur.Acrylic, Theme.BlurTint(), Theme.Opacity * 255 / 100);
     }
 
     Panel currentPage;
@@ -1675,16 +1661,8 @@ sealed class MainForm : Form
     protected override void WndProc(ref Message m)
     {
         if (m.Msg == WM_HOTKEY && m.WParam.ToInt32() == HOTKEY_ID) Toggle();
-        else if (m.Msg == WM_ENTERSIZEMOVE)
-        {
-            Reveal.Clear();
-            if (Theme.BlurOn) ApplyBlur(true);
-        }
-        else if (m.Msg == WM_EXITSIZEMOVE)
-        {
-            if (Theme.BlurOn) ApplyBlur(false);
-            Reveal.Refresh();
-        }
+        else if (m.Msg == WM_ENTERSIZEMOVE) Reveal.Pause();
+        else if (m.Msg == WM_EXITSIZEMOVE) Reveal.Resume();
         base.WndProc(ref m);
     }
 
@@ -1876,7 +1854,6 @@ sealed class MainForm : Form
     {
         recording = on;
         SyncRecordingClock();
-        if (Theme.BlurOn) ApplyBlur();
         tSource.Enabled = tSettings.Enabled = !on;
         if (on)
         {

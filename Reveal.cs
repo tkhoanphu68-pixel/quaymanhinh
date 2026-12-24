@@ -20,7 +20,20 @@ static class Reveal
     // Mouse reports can arrive much faster than Windows can present frames.
     // Sample immediately, then at most once per tick, including the final move.
     static readonly System.Windows.Forms.Timer frame = new System.Windows.Forms.Timer { Interval = 15 };
-    static bool pending;
+    static bool pending, paused;
+
+    public static void Pause()
+    {
+        paused = true;
+        Clear();
+    }
+
+    public static void Resume()
+    {
+        paused = false;
+        Refresh();
+    }
+
     static readonly Dictionary<(int radius, int alpha), Bitmap> textures = new Dictionary<(int, int), Bitmap>();
 
     static Reveal()
@@ -34,6 +47,7 @@ static class Reveal
 
     public static void RequestMove()
     {
+        if (paused) return;
         if (frame.Enabled) { pending = true; return; }
         Refresh();
         frame.Start();
@@ -63,6 +77,7 @@ static class Reveal
     public static void Refresh()
     {
         pending = false;
+        if (paused) return;
         var screen = Control.MousePosition;
         // A drop-down or another window may cover the form, even during mouse capture.
         var handle = WindowFromPoint(screen);

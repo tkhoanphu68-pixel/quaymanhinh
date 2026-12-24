@@ -94,7 +94,7 @@ namespace ScreenRecSetup
     // ===================== Windows 10 acrylic / blur-behind =====================
     static class Blur
     {
-        public const int Off = 0, BlurBehind = 3, Acrylic = 4;
+        public const int Off = 0, Acrylic = 4;
 
         [StructLayout(LayoutKind.Sequential)]
         struct AccentPolicy { public int AccentState, AccentFlags, GradientColor, AnimationId; }
@@ -525,9 +525,8 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
     // ================================ Main window ================================
     sealed class SetupForm : Form
     {
-        [DllImport("user32.dll")] static extern bool ReleaseCapture();
-        [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
-        const int WM_NCLBUTTONDOWN = 0xA1, HTCAPTION = 2, WM_ENTERSIZEMOVE = 0x0231, WM_EXITSIZEMOVE = 0x0232;
+        const int WM_ENTERSIZEMOVE = 0x0231, WM_EXITSIZEMOVE = 0x0232;
+        readonly WindowDrag drag;
 
         // design size (px at 100%) and where the pages start
         const int W = 597, H = 225, PageTop = 70;
@@ -569,6 +568,7 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
         public SetupForm(Mode mode, string uninstallDir)
         {
             this.mode = mode;
+            drag = new WindowDrag(this, this);
             defaultDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "ScreenRec");
             installDir = mode == Mode.Uninstall ? uninstallDir : (ExistingDir() ?? defaultDir);
 
@@ -1096,16 +1096,6 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
             Reveal.Refresh();
         }
 
-        void DragWindow()
-        {
-            // Let the system move the window. WM_ENTERSIZEMOVE / WM_EXITSIZEMOVE
-            // switch the backdrop without a nested DoEvents loop on the UI thread.
-            var p = Cursor.Position;
-            ReleaseCapture();
-            SendMessage(Handle, WM_NCLBUTTONDOWN, (IntPtr)HTCAPTION,
-                (IntPtr)((p.X & 0xffff) | (p.Y << 16)));
-        }
-
         void SlideTick(object s, EventArgs e)
         {
             slideStep++;
@@ -1138,16 +1128,8 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
 
         protected override void WndProc(ref Message m)
         {
-            if (m.Msg == WM_ENTERSIZEMOVE)
-            {
-                Reveal.Clear();
-                Blur.Set(Handle, Blur.BlurBehind, Color.Black, 0xCC);
-            }
-            else if (m.Msg == WM_EXITSIZEMOVE)
-            {
-                Blur.Set(Handle, Blur.Acrylic, Color.Black, 0xCC);
-                Reveal.Refresh();
-            }
+            if (m.Msg == WM_ENTERSIZEMOVE) Reveal.Pause();
+            else if (m.Msg == WM_EXITSIZEMOVE) Reveal.Resume();
             base.WndProc(ref m);
         }
 
@@ -1156,7 +1138,7 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
             base.OnMouseDown(e);
             if (e.Button == MouseButtons.Left && e.Y < Dpi.P(PageTop))
             {
-                DragWindow();
+                drag.Begin(e.Location, acrylic: true);
             }
         }
 
