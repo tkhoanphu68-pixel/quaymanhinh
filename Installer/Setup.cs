@@ -371,16 +371,19 @@ namespace ScreenRecSetup
             var items = ItemsProvider();
             int rowH = Dpi.P(28);
             var origin = PointToScreen(new Point(0, Height));
-            pop = new DropList(items, new Rectangle(origin.X, origin.Y, Width, rowH * items.Count), rowH);
-            pop.FormClosed += delegate
+            var list = new DropList(items, new Rectangle(origin.X, origin.Y, Width, rowH * items.Count), rowH);
+            pop = list;
+            list.FormClosed += delegate
             {
-                int chosen = pop.Chosen;
+                if (pop != list) return;          // may be raised more than once
+                int chosen = list.Chosen;
                 pop = null;
                 lastClose = Environment.TickCount;
                 Invalidate();
-                if (chosen >= 0) { var h = ItemChosen; if (h != null) h(chosen); }
+                if (chosen >= 0 && IsHandleCreated)
+                    BeginInvoke((Action)delegate { var h = ItemChosen; if (h != null) h(chosen); });
             };
-            pop.Show(FindForm());
+            list.Show(FindForm());
             Invalidate();
         }
 
@@ -444,7 +447,19 @@ namespace ScreenRecSetup
             Blur.Set(Handle, Blur.Acrylic, Color.Black, 0xCC);
         }
 
-        protected override void OnDeactivate(EventArgs e) { base.OnDeactivate(e); Close(); }
+        bool closing;
+        void CloseOnce()
+        {
+            if (closing || IsDisposed) return;
+            closing = true;
+            Close();
+        }
+
+        protected override void OnDeactivate(EventArgs e)
+        {
+            base.OnDeactivate(e);
+            if (!closing && IsHandleCreated) BeginInvoke((Action)CloseOnce);
+        }
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
@@ -459,13 +474,13 @@ namespace ScreenRecSetup
 
         protected override void OnMouseClick(MouseEventArgs e)
         {
-            if (e.Button == MouseButtons.Left && hover >= 0) { Chosen = hover; Close(); }
+            if (e.Button == MouseButtons.Left && hover >= 0) { Chosen = hover; CloseOnce(); }
             base.OnMouseClick(e);
         }
 
         protected override void OnKeyDown(KeyEventArgs e)
         {
-            if (e.KeyCode == Keys.Escape) Close();
+            if (e.KeyCode == Keys.Escape) CloseOnce();
             base.OnKeyDown(e);
         }
 

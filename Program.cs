@@ -11,6 +11,17 @@ static class Program
     static void Main()
     {
         ApplicationConfiguration.Initialize();
+        Application.ThreadException += (_, e) =>
+        {
+            string log = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ScreenRec", "error.log");
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(log)!);
+                File.AppendAllText(log, DateTime.Now + Environment.NewLine + e.Exception + Environment.NewLine + Environment.NewLine);
+            }
+            catch { }
+            MessageBox.Show("Something went wrong. Details were saved to:\n" + log, "ScreenRec");
+        };
         Application.Run(new MainForm());
     }
 }
@@ -142,6 +153,48 @@ sealed class Surface : Panel
     }
 }
 
+// ======================= Animation clock (Windows 10 easing) =======================
+static class Anim
+{
+    sealed class Job
+    {
+        public object Key;
+        public Stopwatch Watch = Stopwatch.StartNew();
+        public int Delay, Duration;
+        public Action<double> Step;
+    }
+
+    static readonly List<Job> jobs = new();
+    static System.Windows.Forms.Timer timer;
+
+    // step receives 0..1 (decelerate curve). A new job with the same key replaces the old one.
+    public static void Run(object key, int durationMs, Action<double> step, int delayMs = 0)
+    {
+        jobs.RemoveAll(j => j.Key.Equals(key));
+        step(0);
+        jobs.Add(new Job { Key = key, Duration = durationMs, Delay = delayMs, Step = step });
+        if (timer == null)
+        {
+            timer = new System.Windows.Forms.Timer { Interval = 15 };
+            timer.Tick += (_, _) => Tick();
+        }
+        timer.Start();
+    }
+
+    static void Tick()
+    {
+        foreach (var j in jobs.ToArray())
+        {
+            if (!jobs.Contains(j)) continue;
+            double t = (j.Watch.ElapsedMilliseconds - j.Delay) / (double)j.Duration;
+            if (t < 0) continue;
+            if (t >= 1) { jobs.Remove(j); j.Step(1); }
+            else j.Step(1 - Math.Pow(1 - t, 4));
+        }
+        if (jobs.Count == 0) timer.Stop();
+    }
+}
+
 // ===================== Big tile (like Windows Settings) =====================
 sealed class Tile : Control
 {
@@ -150,7 +203,8 @@ sealed class Tile : Control
     static readonly Font SubFont   = new("Segoe UI", 10f);
 
     string glyph = "", title = "", subtitle = "";
-    bool hot, pressed, filled;
+    bool hot, filled;
+    double hover, press;   // animated 0..1
 
     public string Glyph    { get => glyph;    set { glyph = value;    Invalidate(); } }
     public string Title    { get => title;    set { title = value;    Invalidate(); } }
@@ -164,39 +218,64 @@ sealed class Tile : Control
         Cursor = Cursors.Hand;
     }
 
-    protected override void OnMouseEnter(EventArgs e) { hot = true;  Invalidate(); base.OnMouseEnter(e); }
-    protected override void OnMouseLeave(EventArgs e) { hot = false; pressed = false; Invalidate(); base.OnMouseLeave(e); }
-    protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { pressed = true; Invalidate(); } base.OnMouseDown(e); }
-    protected override void OnMouseUp(MouseEventArgs e) { pressed = false; Invalidate(); base.OnMouseUp(e); }
+    void AnimateHover(double to)
+    {
+        double from = hover;
+        Anim.Run((this, "hover"), 200, t => { hover = from + (to - from) * t; Invalidate(); });
+    }
+
+    void AnimatePress(double to, int ms)
+    {
+        double from = press;
+        Anim.Run((this, "press"), ms, t => { press = from + (to - from) * t; Invalidate(); });
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { hot = true; AnimateHover(1); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hot = false; AnimateHover(0); if (press > 0) AnimatePress(0, 200); base.OnMouseLeave(e); }
+    protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) AnimatePress(1, 110); base.OnMouseDown(e); }
+    protected override void OnMouseUp(MouseEventArgs e) { if (press > 0) AnimatePress(0, 260); base.OnMouseUp(e); }
     protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        if (!Visible) { hot = false; AnimateHover(0); AnimatePress(0, 1); }
+        base.OnVisibleChanged(e);
+    }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
         bool on = Enabled;
 
-        Color back = filled ? Theme.Shade(Theme.Accent, 0.76) : Theme.Bg;
-        if (pressed && on) back = filled ? Theme.Shade(Theme.Accent, 0.58) : Color.FromArgb(24, 24, 24);
-        Theme.FillBg(g, ClientRectangle, back);
+        int inset = (int)Math.Round(press * 5);              // the tile sinks when pressed
+        var face = Rectangle.Inflate(ClientRectangle, -inset, -inset);
 
-        // Reveal light: background glow on the hovered tile, border glow on every tile near the cursor
+        Color back = filled ? Theme.Shade(Theme.Accent, 0.76) : Theme.Bg;
+        if (!filled && press > 0.5) back = Color.FromArgb(24, 24, 24);
+        Theme.FillBg(g, ClientRectangle, Theme.Bg);
+        Theme.FillBg(g, face, back);
+
         if (on && Reveal.Active(this))
         {
             var p = PointToClient(MousePosition);
-            if (hot && !pressed) Reveal.FillGlow(g, p, Reveal.Radius, filled ? 55 : 36);
-            Reveal.BorderGlow(g, ClientRectangle, p, Reveal.Radius, filled ? 170 : 200, hot ? 2 : 1);
+            if (hover > 0.02)
+            {
+                g.SetClip(face);
+                Reveal.FillGlow(g, p, Reveal.Radius, Math.Max(1, (int)((filled ? 55 : 36) * hover)));
+                g.ResetClip();
+            }
+            Reveal.BorderGlow(g, face, p, Reveal.Radius, filled ? 170 : 200, hot ? 2 : 1);
         }
 
-        int o = pressed && on ? 1 : 0; // slight "press" offset
         Color iconCol  = !on ? Color.FromArgb(90, 90, 90) : (filled ? Color.White : Theme.Accent);
         Color titleCol = !on ? Color.FromArgb(110, 110, 110) : Color.White;
         Color subCol   = !on ? Color.FromArgb(90, 90, 90) : (filled ? Color.FromArgb(245, 215, 220) : Theme.SubText);
 
         const TextFormatFlags F = TextFormatFlags.NoPadding | TextFormatFlags.Left | TextFormatFlags.Top;
-        TextRenderer.DrawText(g, glyph, IconFont, new Rectangle(20 + o, 22 + o, 60, 56), iconCol, F);
-        TextRenderer.DrawText(g, title, TitleFont, new Rectangle(90 + o, 22 + o, Width - 104, 30), titleCol,
+        int x = 20 + inset, y = 22 + inset / 2;
+        TextRenderer.DrawText(g, glyph, IconFont, new Rectangle(x, y, 60, 56), iconCol, F);
+        TextRenderer.DrawText(g, title, TitleFont, new Rectangle(x + 70, y, Width - 104 - inset, 30), titleCol,
             F | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
-        TextRenderer.DrawText(g, subtitle, SubFont, new Rectangle(90 + o, 54 + o, Width - 104, Height - 64), subCol,
+        TextRenderer.DrawText(g, subtitle, SubFont, new Rectangle(x + 70, y + 32, Width - 104 - inset, Height - 64), subCol,
             F | TextFormatFlags.WordBreak);
     }
 }
@@ -365,12 +444,20 @@ static class Blur
 sealed class ToggleSwitch : Control
 {
     bool on, hot;
+    double knob;   // 0 = left, 1 = right (animated)
     public event EventHandler CheckedChanged;
 
     public bool Checked
     {
         get => on;
-        set { if (on == value) return; on = value; Invalidate(); CheckedChanged?.Invoke(this, EventArgs.Empty); }
+        set
+        {
+            if (on == value) return;
+            on = value;
+            double from = knob, to = on ? 1 : 0;
+            Anim.Run((this, "knob"), 200, t => { knob = from + (to - from) * t; Invalidate(); });
+            CheckedChanged?.Invoke(this, EventArgs.Empty);
+        }
     }
 
     public ToggleSwitch()
@@ -412,14 +499,14 @@ sealed class ToggleSwitch : Control
             using var path = Stadium(new RectangleF(2, 4, 40, 20));
             using var b = new SolidBrush(Theme.Accent);
             g.FillPath(b, path);
-            g.FillEllipse(Brushes.White, 42 - 7 - 10, 9, 10, 10);
+            g.FillEllipse(Brushes.White, (float)(9 + 16 * knob), 9f, 10f, 10f);
         }
         else
         {
             using var path = Stadium(new RectangleF(3, 5, 38, 18));
             using var pen = new Pen(hot ? Color.White : Color.FromArgb(200, 200, 200), 2);
             g.DrawPath(pen, path);
-            g.FillEllipse(Brushes.White, 9, 9, 10, 10);
+            g.FillEllipse(Brushes.White, (float)(9 + 16 * knob), 9f, 10f, 10f);
         }
 
         TextRenderer.DrawText(g, on ? "On" : "Off", Font, new Rectangle(52, 0, 56, Height), Color.White,
@@ -638,19 +725,21 @@ sealed class RevealCombo : Control
         int h = rows * itemH;
         y = Math.Max(wa.Top + 4, Math.Min(y, wa.Bottom - h - 4));
 
-        pop = new DropList(items.Strings(), sel, top, itemH, new Rectangle(origin.X, y, Width, h));
+        var list = new DropList(items.Strings(), sel, top, itemH, new Rectangle(origin.X, y, Width, h));
+        pop = list;
         open = true;
         Invalidate();
-        pop.FormClosed += (_, _) =>
+        list.FormClosed += (_, _) =>
         {
-            int chosen = pop.Chosen;
+            if (pop != list) return;          // may be raised more than once
+            int chosen = list.Chosen;
             pop = null;
             open = false;
             lastClose = Environment.TickCount64;
             Invalidate();
-            if (chosen >= 0) SelectedIndex = chosen;
+            if (chosen >= 0 && IsHandleCreated) BeginInvoke(new Action(() => SelectedIndex = chosen));
         };
-        pop.Show(FindForm());
+        list.Show(FindForm());
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -725,7 +814,35 @@ sealed class DropList : Form
 
     int Rows => ClientSize.Height / itemH;
 
-    protected override void OnDeactivate(EventArgs e) { base.OnDeactivate(e); Close(); }
+    bool closing;
+    void CloseOnce()
+    {
+        if (closing || IsDisposed) return;
+        closing = true;
+        Close();
+    }
+
+    protected override void OnDeactivate(EventArgs e)
+    {
+        base.OnDeactivate(e);
+        if (!closing && IsHandleCreated) BeginInvoke(new Action(CloseOnce));
+    }
+
+    // Windows 10 drop-down animation: the list unfolds from the selected row
+    protected override void OnLoad(EventArgs e)
+    {
+        base.OnLoad(e);
+        int h = Height;
+        int rowTop = Math.Clamp((Math.Max(selected, 0) - top) * itemH, 0, Math.Max(0, h - itemH));
+        Anim.Run((this, "open"), 230, t =>
+        {
+            if (IsDisposed) return;
+            if (t >= 1) { Region = null; return; }
+            int y0 = (int)(rowTop * (1 - t));
+            int y1 = (int)(rowTop + itemH + (h - rowTop - itemH) * t);
+            Region = new Region(new Rectangle(0, y0, Width, y1 - y0));
+        });
+    }
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
@@ -740,7 +857,7 @@ sealed class DropList : Form
 
     protected override void OnMouseClick(MouseEventArgs e)
     {
-        if (e.Button == MouseButtons.Left && hover >= 0) { Chosen = hover; Close(); }
+        if (e.Button == MouseButtons.Left && hover >= 0) { Chosen = hover; CloseOnce(); }
         base.OnMouseClick(e);
     }
 
@@ -756,7 +873,7 @@ sealed class DropList : Form
 
     protected override void OnKeyDown(KeyEventArgs e)
     {
-        if (e.KeyCode == Keys.Escape) Close();
+        if (e.KeyCode == Keys.Escape) CloseOnce();
         else if (e.KeyCode == Keys.Down || e.KeyCode == Keys.Up)
         {
             int cur = hover < 0 ? selected : hover;
@@ -765,7 +882,7 @@ sealed class DropList : Form
             if (hover >= top + Rows) top = hover - Rows + 1;
             Invalidate();
         }
-        else if (e.KeyCode == Keys.Enter && hover >= 0) { Chosen = hover; Close(); }
+        else if (e.KeyCode == Keys.Enter && hover >= 0) { Chosen = hover; CloseOnce(); }
         base.OnKeyDown(e);
     }
 
@@ -1026,12 +1143,16 @@ sealed class MainForm : Form
 
         var iconFont = new Font("Segoe MDL2 Assets", 10f);
         var titleFont = new Font("Segoe UI", 9f);
-        Icon smallIcon = null;
-        try { if (Icon != null) smallIcon = new Icon(Icon, 16, 16); } catch { }
+        Bitmap logo = null;
+        try { if (Icon != null) logo = Icon.ToBitmap(); } catch { }
         titleBar.Paint += (_, e) =>
         {
             const TextFormatFlags F = TextFormatFlags.NoPadding | TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine;
-            if (smallIcon != null) e.Graphics.DrawIcon(smallIcon, 12, (TITLE_H - 16) / 2);
+            if (logo != null)
+            {
+                e.Graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                e.Graphics.DrawImage(logo, new Rectangle(10, (TITLE_H - 20) / 2, 20, 20));   // fixed size
+            }
             else TextRenderer.DrawText(e.Graphics, "\uE714", iconFont, new Rectangle(12, 0, 22, TITLE_H), Theme.Accent, F);
             TextRenderer.DrawText(e.Graphics, "ScreenRec", titleFont, new Rectangle(38, 0, 300, TITLE_H), Color.White, F);
         };
@@ -1200,6 +1321,8 @@ sealed class MainForm : Form
 
     void ShowSettingsTab(int i)
     {
+        if (currentTab >= 0 && currentTab != i) Entrance(i == 0 ? panelRec : panelPers, i > currentTab ? 70 : -70, 0);
+        currentTab = i;
         panelRec.Visible = i == 0;
         panelPers.Visible = i == 1;
         tabRec.Active = i == 0;
@@ -1229,11 +1352,55 @@ sealed class MainForm : Form
         Blur.Set(Handle, dragging ? Blur.BlurBehind : Blur.Acrylic, Theme.BlurTint(), 0xB4);
     }
 
+    Panel currentPage;
+    int currentTab = -1;
+    readonly Dictionary<Control, Point> homePos = new();   // resting position of every animated control
+
     void ShowPage(Panel target)
     {
+        if (currentPage != null && currentPage != target)
+        {
+            // Windows 10 style: a new page rises from below, going back slides in from the left
+            if (target == home) Entrance(target, -56, 0);
+            else Entrance(target, 0, 56);
+        }
+        currentPage = target;
         foreach (var p in new[] { home, pageSource, pageSettings })
             p.Visible = p == target;
         Reveal.Clear();
+    }
+
+    // Staggered entrance: the items of a page arrive one after another
+    void Entrance(Control container, int dx, int dy)
+    {
+        var items = new List<Control>();
+        Collect(container, items);
+        foreach (var c in items)
+            if (!homePos.ContainsKey(c)) homePos[c] = c.Location;
+
+        int i = 0;
+        foreach (var c in items.OrderBy(c => homePos[c].Y).ThenBy(c => homePos[c].X))
+        {
+            var h = homePos[c];
+            Anim.Run((c, "move"), 340,
+                t => c.Location = new Point(h.X + (int)Math.Round((1 - t) * dx), h.Y + (int)Math.Round((1 - t) * dy)),
+                Math.Min(i++, 8) * 25);
+        }
+    }
+
+    static void Collect(Control parent, List<Control> into)
+    {
+        foreach (Control c in parent.Controls)
+        {
+            if (c is Surface) Collect(c, into);   // animate what is inside the panel, not the panel
+            else into.Add(c);
+        }
+    }
+
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        Entrance(home, 0, 56);   // opening animation
     }
 
     void UpdateSummary()
