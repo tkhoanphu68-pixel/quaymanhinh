@@ -28,6 +28,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <None Update="ScreenRec-Diagnose.cmd" CopyToPublishDirectory="PreserveNewest" />
     <PackageReference Include="ScreenRecorderLib" Version="6.6.0" />
   </ItemGroup>
 

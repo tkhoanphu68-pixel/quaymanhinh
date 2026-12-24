@@ -1,26 +1,90 @@
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using ScreenRecorderLib;
 
 static class Program
 {
-    // [STAThread] is REQUIRED: folder/file dialogs freeze the app without it
+    internal static bool SmokeTest { get; private set; }
+    internal static bool WindowShown;
+    static bool failed;
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    static extern int MessageBoxW(IntPtr owner, string text, string title, uint flags);
+
     [STAThread]
-    static void Main()
+    static int Main(string[] args)
     {
-        ApplicationConfiguration.Initialize();
+        SmokeTest = args.Contains("--smoke-test");
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+        {
+            if (e.ExceptionObject is Exception ex) Report("Unhandled error", ex);
+        };
+        try
+        {
+            RunUI();
+            return SmokeTest && (failed || !WindowShown) ? 1 : 0;
+        }
+        catch (Exception ex)
+        {
+            Report("ScreenRec could not start", ex);
+            return 1;
+        }
+    }
+
+    // Keep type loading and JIT of the WinForms code inside Main's try block.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void RunUI()
+    {
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
         Application.ThreadException += (_, e) =>
         {
-            string log = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ScreenRec", "error.log");
-            try
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(log)!);
-                File.AppendAllText(log, DateTime.Now + Environment.NewLine + e.Exception + Environment.NewLine + Environment.NewLine);
-            }
-            catch { }
-            MessageBox.Show("Something went wrong. Details were saved to:\n" + log, "ScreenRec");
+            Report("ScreenRec window error", e.Exception);
+            if (SmokeTest) Application.ExitThread();
         };
-        Application.Run(new MainForm());
+        ApplicationConfiguration.Initialize();
+        using var form = new MainForm();
+        Application.Run(form);
+    }
+
+    internal static void Report(string stage, Exception ex)
+    {
+        failed = true;
+        string log = null;
+        try
+        {
+            string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ScreenRec");
+            Directory.CreateDirectory(folder);
+            string file = Path.Combine(folder, SmokeTest ? "smoke-test.log" : "error.log");
+            File.AppendAllText(file, $"{DateTimeOffset.Now:O} | ScreenRec {typeof(Program).Assembly.GetName().Version} | {stage}\r\n" +
+                $"{RuntimeInformation.OSDescription} | {RuntimeInformation.ProcessArchitecture} | {RuntimeInformation.FrameworkDescription}\r\n{ex}\r\n\r\n");
+            log = file;
+        }
+        catch { /* A read-only profile must not suppress the error dialog. */ }
+        if (SmokeTest) return;
+
+        string detail = ex.GetBaseException().Message;
+        string message = stage + "\n\n" + detail;
+        if (log != null) message += "\n\nDetails saved to\n" + log;
+        try { MessageBoxW(IntPtr.Zero, message, "ScreenRec", 0x10); }
+        catch { /* WinForms itself may have failed to initialize. */ }
+    }
+
+    internal static void CheckCaptureFiles()
+    {
+        if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "ScreenRecorderLib.dll")))
+            throw new FileNotFoundException("ScreenRecorderLib.dll is missing. Reinstall ScreenRec from the complete installer.");
+        foreach (var file in new[] { "msvcp140.dll", "concrt140.dll", "vcruntime140.dll", "vcruntime140_1.dll" })
+        {
+            if (!File.Exists(Path.Combine(AppContext.BaseDirectory, file)) &&
+                !File.Exists(Path.Combine(Environment.SystemDirectory, file)))
+                throw new DllNotFoundException(file + " is missing. Install or repair Microsoft Visual C++ v14 Redistributable (x64).");
+        }
+        foreach (var file in new[] { "mf.dll", "mfplat.dll", "mfreadwrite.dll" })
+        {
+            if (!File.Exists(Path.Combine(Environment.SystemDirectory, file)))
+                throw new DllNotFoundException(file + " is missing. Media Foundation is required. On Windows N, install Media Feature Pack under Optional features.");
+        }
     }
 }
 
@@ -1078,9 +1142,10 @@ sealed class MainForm : Form
     string outDir = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "ScreenRec");
     Rectangle region = Rectangle.Empty;
-    List<RecordableWindow> windows = new();
-
-    Recorder rec;
+    // Do not resolve the mixed-mode capture DLL while constructing the form.
+    List<(IntPtr Handle, string Title)> windows = new();
+    IDisposable rec;
+    Action stopCapture;
     Stopwatch sw = new();
     bool recording;
 
@@ -1164,7 +1229,7 @@ sealed class MainForm : Form
         menu.Items.Add("Exit", null, (_, _) => Close());
         tray.ContextMenuStrip = menu;
 
-        LoadSettings();
+        if (!Program.SmokeTest) LoadSettings();
         ApplyTheme();
         txtFolder.Text = outDir;
         UpdateFreeSpace();
@@ -1513,6 +1578,17 @@ sealed class MainForm : Form
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);
+        if (Program.SmokeTest)
+        {
+            BeginInvoke(new Action(() =>
+            {
+                Refresh();
+                Program.WindowShown = IsHandleCreated && Visible && home.Visible;
+                Close();
+            }));
+            return;
+        }
+        if (cbSource.SelectedIndex == 2) BeginInvoke(new Action(RefreshWindows));
         updTimer.Start();
         _ = CheckUpdate();
         Entrance(home, 0, 56);   // opening animation
@@ -1535,7 +1611,7 @@ sealed class MainForm : Form
         btnRegion.Visible = s == 1;
         cbWindow.Visible = btnRefresh.Visible = s == 2;
         if (s == 1) UpdateRegionText();
-        if (s == 2) RefreshWindows();
+        if (s == 2 && Visible) RefreshWindows();
     }
 
     void UpdateRegionText() =>
@@ -1555,16 +1631,26 @@ sealed class MainForm : Form
         UpdateSummary();
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static List<(IntPtr Handle, string Title)> ReadWindows() =>
+        Recorder.GetWindows()
+            .Where(w => !string.IsNullOrWhiteSpace(w.Title))
+            .OrderBy(w => w.Title)
+            .Select(w => (w.Handle, w.Title))
+            .ToList();
+
     void RefreshWindows()
     {
         try
         {
-            windows = Recorder.GetWindows()
-                .Where(w => !string.IsNullOrWhiteSpace(w.Title))
-                .OrderBy(w => w.Title)
-                .ToList();
+            Program.CheckCaptureFiles();
+            windows = ReadWindows();
         }
-        catch { windows = new(); }
+        catch (Exception ex)
+        {
+            windows.Clear();
+            Program.Report("ScreenRec could not list capture windows", ex);
+        }
 
         cbWindow.Items.Clear();
         foreach (var w in windows)
@@ -1654,7 +1740,7 @@ sealed class MainForm : Form
     {
         base.OnHandleCreated(e);
         ApplyBlur();
-        if (!RegisterHotKey(Handle, HOTKEY_ID, 0, VK_F9))
+        if (!Program.SmokeTest && !RegisterHotKey(Handle, HOTKEY_ID, 0, VK_F9))
             lblStatus.Text = "Could not register F9 (another app is using it)";
     }
 
@@ -1668,10 +1754,13 @@ sealed class MainForm : Form
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
-        SaveSettings();
+        if (!Program.SmokeTest)
+        {
+            SaveSettings();
+            UnregisterHotKey(Handle, HOTKEY_ID);
+        }
         Application.RemoveMessageFilter(revealFilter);
-        UnregisterHotKey(Handle, HOTKEY_ID);
-        if (recording) { try { rec?.Stop(); } catch { } }
+        if (recording) { try { stopCapture?.Invoke(); } catch { } }
         tray.Visible = false;
         tray.Dispose();
         base.OnFormClosing(e);
@@ -1785,47 +1874,59 @@ sealed class MainForm : Form
     {
         try
         {
-            var opts = BuildOptions();
-            if (opts == null) { ShowPage(home); return; }
-
-            Directory.CreateDirectory(outDir);
-            string file = Path.Combine(outDir, $"ScreenRec_{DateTime.Now:yyyyMMdd_HHmmss}.mp4");
-            SaveSettings();
-
-            rec = Recorder.CreateRecorder(opts);
-            rec.OnRecordingComplete += (_, e) => BeginInvoke(() =>
-            {
-                lblStatus.Text = "Saved: " + Path.GetFileName(e.FilePath);
-                CleanupRecorder();
-                UpdateFreeSpace();
-                tray.ShowBalloonTip(2000, "ScreenRec", "Saved: " + Path.GetFileName(e.FilePath), ToolTipIcon.Info);
-            });
-            rec.OnRecordingFailed += (_, e) => BeginInvoke(() =>
-            {
-                SetUiRecording(false);
-                lblStatus.Text = "Error: " + e.Error + (cbCodec.SelectedIndex == 1 ? " (try H.264 instead)" : "");
-                CleanupRecorder();
-                RestoreFromTray();
-            });
-
-            rec.Record(file);
-
-            sw.Restart();
-            ShowPage(home);
-            SetUiRecording(true);
-            recordingMutex = new System.Threading.Mutex(false, "ScreenRecRecording");
-
-            if (chkTray.Checked)
-            {
-                tray.Visible = true;
-                Hide();
-            }
+            Program.CheckCaptureFiles();
+            StartCapture();
         }
         catch (Exception ex)
         {
             if (recording) SetUiRecording(false);
-            lblStatus.Text = "Error: " + ex.Message + (cbCodec.SelectedIndex == 1 ? " (try H.264 instead)" : "");
             CleanupRecorder();
+            lblStatus.Text = "Could not start recording.";
+            Program.Report("ScreenRec could not start recording", ex);
+        }
+    }
+
+    // The caller can catch a native loader failure even if it happens before
+    // the first instruction of this method executes.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    void StartCapture()
+    {
+        var opts = BuildOptions();
+        if (opts == null) { ShowPage(home); return; }
+
+        Directory.CreateDirectory(outDir);
+        string file = Path.Combine(outDir, $"ScreenRec_{DateTime.Now:yyyyMMdd_HHmmss}.mp4");
+        SaveSettings();
+
+        var engine = Recorder.CreateRecorder(opts);
+        rec = engine;
+        stopCapture = () => engine.Stop();
+        engine.OnRecordingComplete += (_, e) => BeginInvoke(() =>
+        {
+            lblStatus.Text = "Saved: " + Path.GetFileName(e.FilePath);
+            CleanupRecorder();
+            UpdateFreeSpace();
+            tray.ShowBalloonTip(2000, "ScreenRec", "Saved: " + Path.GetFileName(e.FilePath), ToolTipIcon.Info);
+        });
+        engine.OnRecordingFailed += (_, e) => BeginInvoke(() =>
+        {
+            SetUiRecording(false);
+            lblStatus.Text = "Error: " + e.Error + (cbCodec.SelectedIndex == 1 ? " (try H.264 instead)" : "");
+            CleanupRecorder();
+            RestoreFromTray();
+        });
+
+        engine.Record(file);
+
+        sw.Restart();
+        ShowPage(home);
+        SetUiRecording(true);
+        recordingMutex = new System.Threading.Mutex(false, "ScreenRecRecording");
+
+        if (chkTray.Checked)
+        {
+            tray.Visible = true;
+            Hide();
         }
     }
 
@@ -1833,7 +1934,7 @@ sealed class MainForm : Form
     {
         SetUiRecording(false);
         lblStatus.Text = "Saving file...";
-        try { rec?.Stop(); }
+        try { stopCapture?.Invoke(); }
         catch (Exception ex) { lblStatus.Text = "Error: " + ex.Message; CleanupRecorder(); }
         RestoreFromTray();
     }
@@ -1882,6 +1983,7 @@ sealed class MainForm : Form
     void CleanupRecorder()
     {
         recordingMutex?.Dispose(); recordingMutex = null;
+        stopCapture = null;
         try { rec?.Dispose(); } catch { }
         rec = null;
     }
