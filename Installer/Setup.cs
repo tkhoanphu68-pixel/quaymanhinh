@@ -18,7 +18,9 @@ namespace ScreenRecSetup
     static class Program
     {
         public const string AppName = "ScreenRec";
-        public const string Ver = "2.0.0 Re";
+        public static readonly string Num = Assembly.GetExecutingAssembly().GetName().Version.ToString(3);
+        public static readonly string Ver = Num + " Re";
+        public static bool Auto;   // started by the app's updater
         public const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\ScreenRec";
 
         [STAThread]
@@ -53,6 +55,7 @@ namespace ScreenRecSetup
                 return;
             }
 
+            Program.Auto = mode == "/update";
             Application.Run(new SetupForm(Mode.Install, null));
         }
     }
@@ -511,7 +514,7 @@ namespace ScreenRecSetup
     sealed class TermsForm : Form
     {
         const string TermsText =
-@"ScreenRec - Terms and License (2.0.0 Re)
+@"ScreenRec - Terms and License
 
 1. License
 ScreenRec is provided free of charge. You may install and use it on your own computers for personal or commercial purposes, and share the unmodified installer with others.
@@ -718,10 +721,12 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
         {
             // Page 1: welcome + location
             pFirst = NewPage();
-            AddLabel(pFirst, "Welcome to ScreenRec Installer", 97, 86, 420);
+            string old = InstalledVersion();
+            AddLabel(pFirst, old == null ? "Welcome to ScreenRec Installer" : "Update ScreenRec " + old + "  \u2192  " + Program.Num + " Re", 97, 86, 420);
             AddLabel(pFirst, "Installation location:", 97, 136, 140, 24);
             pathBox = new PathBox { Font = new Font("Segoe UI", 9f), Text = installDir };
             At(pathBox, pFirst, 238, 124, 274, 24);
+            pathBox.Enabled = old == null;
             pathBox.ItemsProvider = delegate
             {
                 var list = new List<string> { defaultDir };
@@ -748,7 +753,8 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
                 else pathBox.Text = list[i];
             };
             hint1 = AddLabel(pFirst, "Click \u201Cnext\u201D to begin the installer", 97, 188, 360);
-            var next1 = AddButton(pFirst, "Next", 464);
+            var next1 = AddButton(pFirst, old == null ? "Next" : "Update", 464);
+            if (old != null) hint1.Text = "Your settings and videos are kept.";
             next1.Click += delegate
             {
                 string p = (pathBox.Text ?? "").Trim();
@@ -763,7 +769,7 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
                 installDir = Path.GetFullPath(p);
                 hint1.Text = "Click \u201Cnext\u201D to begin the installer";
                 hint1.ForeColor = Color.White;
-                ShowPage(pTerms);
+                if (old != null) StartInstall(); else ShowPage(pTerms);
             };
 
             // Page 2: terms
@@ -803,6 +809,18 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
             exit4.Click += delegate { Close(); };
         }
 
+        static string InstalledVersion()
+        {
+            try { using (var k = Registry.CurrentUser.OpenSubKey(Program.UninstallKey)) return k == null ? null : k.GetValue("DisplayVersion") as string; }
+            catch { return null; }
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            if (Program.Auto) StartInstall();
+        }
+
         void BuildProgress(Page p, string status)
         {
             bar = new ProgressBarEx();
@@ -828,7 +846,7 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
                 try
                 {
                     DoInstall(dir);
-                    BeginInvoke((Action)delegate { afterBar = pDone; waitBar.Start(); });
+                    BeginInvoke((Action)delegate { afterBar = pDone; waitBar.Start(); if (Program.Auto) Close(); });
                 }
                 catch (Exception ex)
                 {
@@ -857,6 +875,12 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
 
         void DoInstall(string dir)
         {
+            System.Threading.Mutex busy;
+            for (int i = 0; System.Threading.Mutex.TryOpenExisting("ScreenRecRecording", out busy); i++)
+            {
+                busy.Dispose();
+                throw new InvalidOperationException("ScreenRec is recording. Stop it and try again.");
+            }
             KillApp();
             Directory.CreateDirectory(dir);
 
@@ -932,7 +956,7 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
             using (var k = Registry.CurrentUser.CreateSubKey(Program.UninstallKey))
             {
                 k.SetValue("DisplayName", "ScreenRec");
-                k.SetValue("DisplayVersion", "2.0.0");
+                k.SetValue("DisplayVersion", Program.Num);
                 k.SetValue("Publisher", "FluxCM");
                 k.SetValue("InstallLocation", dir);
                 k.SetValue("DisplayIcon", Path.Combine(dir, "ScreenRec.exe"));
@@ -1208,7 +1232,7 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
                     e.Cancel = true;
                     MessageBox.Show(this, "Please wait until the current step finishes.", Text);
                 }
-                else if (MessageBox.Show(this, "Are you sure you want to exit the installer?", Text,
+                else if (!Program.Auto && MessageBox.Show(this, "Are you sure you want to exit the installer?", Text,
                              MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
                     e.Cancel = true;
             }
@@ -1218,7 +1242,7 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
             base.OnFormClosed(e);
-            if (mode == Mode.Install && cur == pDone && chkOpen.Checked)
+            if (mode == Mode.Install && (Program.Auto && !working && lastReported == 100 || cur == pDone && chkOpen.Checked))
                 try { Process.Start(new ProcessStartInfo(Path.Combine(installDir, "ScreenRec.exe")) { WorkingDirectory = installDir }); } catch { }
         }
 

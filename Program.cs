@@ -26,6 +26,47 @@ static class Program
     }
 }
 
+// ============================ Software update (GitHub Releases) ============================
+record UpdateInfo(Version Version, string Url);
+
+static class Updater
+{
+    const string Api = "https://api.github.com/repos/tkhoanphu68-pixel/quaymanhinh/releases/latest";
+    public static readonly string Current = typeof(Updater).Assembly.GetName().Version.ToString(3);
+    static readonly System.Net.Http.HttpClient http = Create();
+
+    static System.Net.Http.HttpClient Create()
+    {
+        var c = new System.Net.Http.HttpClient();
+        c.DefaultRequestHeaders.UserAgent.ParseAdd("ScreenRec");
+        return c;
+    }
+
+    public static async System.Threading.Tasks.Task<UpdateInfo> Check()
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse(await http.GetStringAsync(Api));
+        var v = Version.Parse(doc.RootElement.GetProperty("tag_name").GetString().TrimStart('v'));
+        if (v <= Version.Parse(Current)) return null;
+        foreach (var a in doc.RootElement.GetProperty("assets").EnumerateArray())
+            if (a.GetProperty("name").GetString() == "ScreenRec-Setup.exe")
+                return new UpdateInfo(v, a.GetProperty("browser_download_url").GetString());
+        return null;
+    }
+
+    public static async System.Threading.Tasks.Task<string> Download(UpdateInfo u)
+    {
+        string file = Path.Combine(Path.GetTempPath(), $"ScreenRec-Setup-{u.Version}.exe");
+        using (var res = await http.GetAsync(u.Url, System.Net.Http.HttpCompletionOption.ResponseHeadersRead))
+        {
+            res.EnsureSuccessStatusCode();
+            using var f = File.Create(file + ".part");
+            await res.Content.CopyToAsync(f);
+        }
+        File.Move(file + ".part", file, true);
+        return file;
+    }
+}
+
 // ================================ Theme ================================
 static class Theme
 {
@@ -1371,15 +1412,83 @@ sealed class MainForm : Form
         tglBg.CheckedChanged += (_, _) => { Theme.BgFollow = tglBg.Checked; ApplyTheme(); };
         sldOpacity.Changed += () => { Theme.Opacity = sldOpacity.Value; ApplyTheme(); };
 
+        // ---- Software update tab ----
+        tabUpd.SetBounds(304, 68, 160, 34);
+        panelUpd.SetBounds(0, 112, W - 2, 336); panelUpd.BackColor = Theme.Bg;
+        lblUpd.SetBounds(40, 14, 600, 48); lblUpd.Text = "Current version: " + Updater.Current + " Re";
+        btnCheck.SetBounds(40, 72, 180, 32); btnUpdate.SetBounds(232, 72, 140, 32); btnUpdate.Enabled = false;
+        panelUpd.Controls.Add(new Label { Text = "Automatic updates", Left = 40, Top = 129, Width = 165, BackColor = Color.Transparent });
+        tglAuto.Location = new Point(210, 124);
+        panelUpd.Controls.AddRange(new Control[] { lblUpd, btnCheck, btnUpdate, tglAuto });
+        pageSettings.Controls.AddRange(new Control[] { tabUpd, panelUpd });
+        tabUpd.Click += (_, _) => ShowSettingsTab(2);
+        btnCheck.Click += async (_, _) => await CheckUpdate();
+        btnUpdate.Click += async (_, _) => await InstallUpdate();
+        tglAuto.CheckedChanged += (_, _) => SaveSettings();
+        Reveal.Register(btnCheck); Reveal.Register(btnUpdate);
+        updTimer.Tick += async (_, _) => await CheckUpdate();
+
         ShowSettingsTab(0);
     }
 
+    readonly PivotTab tabUpd = new() { Text = "Software update" };
+    readonly Surface panelUpd = new();
+    readonly Label lblUpd = new() { BackColor = Color.Transparent };
+    readonly RevealButton btnCheck = new() { Text = "Check for updates", BaseColor = Theme.Button };
+    readonly RevealButton btnUpdate = new() { Text = "Update now", BaseColor = Theme.Button };
+    readonly ToggleSwitch tglAuto = new();
+    readonly System.Windows.Forms.Timer updTimer = new() { Interval = 30 * 60 * 1000 };
+    UpdateInfo pending;
+    string downloaded;
+    bool updating;
+
+    async System.Threading.Tasks.Task CheckUpdate()
+    {
+        if (updating) return;
+        try
+        {
+            var info = await Updater.Check();
+            if (info == null) { lblUpd.Text = "You are up to date (" + Updater.Current + " Re)."; return; }
+            if (pending?.Version != info.Version) downloaded = null;
+            pending = info; btnUpdate.Enabled = true;
+            lblUpd.Text = $"New version {info.Version} Re is available (you have {Updater.Current} Re).";
+            if (!recording) lblStatus.Text = lblUpd.Text;
+            if (tglAuto.Checked) await InstallUpdate();
+        }
+        catch { lblUpd.Text = "Could not check for updates. Check your connection."; }
+    }
+
+    // download now; install only when nothing is being recorded
+    async System.Threading.Tasks.Task InstallUpdate()
+    {
+        if (updating || pending == null) return;
+        updating = true;
+        try
+        {
+            if (downloaded == null)
+            {
+                lblUpd.Text = $"Downloading {pending.Version} Re...";
+                downloaded = await Updater.Download(pending);
+            }
+            if (recording || busySaving) lblUpd.Text = "Update downloaded. It will install after you stop recording.";
+            while (recording || busySaving) await System.Threading.Tasks.Task.Delay(3000);
+            Process.Start(new ProcessStartInfo(downloaded, "/update") { UseShellExecute = true });
+            Close();
+        }
+        catch (Exception ex) { downloaded = null; lblUpd.Text = "Update failed: " + ex.Message; }
+        finally { updating = false; }
+    }
+
+    bool busySaving => rec != null;   // still recording or writing the file
+
     void ShowSettingsTab(int i)
     {
-        if (currentTab >= 0 && currentTab != i) Entrance(i == 0 ? panelRec : panelPers, i > currentTab ? 70 : -70, 0);
+        if (currentTab >= 0 && currentTab != i) Entrance(i == 0 ? panelRec : i == 1 ? panelPers : panelUpd, i > currentTab ? 70 : -70, 0);
         currentTab = i;
         panelRec.Visible = i == 0;
         panelPers.Visible = i == 1;
+        panelUpd.Visible = i == 2;
+        tabUpd.Active = i == 2;
         tabRec.Active = i == 0;
         tabPers.Active = i == 1;
         Reveal.Clear();
@@ -1452,6 +1561,8 @@ sealed class MainForm : Form
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);
+        updTimer.Start();
+        _ = CheckUpdate();
         Entrance(home, 0, 56);   // opening animation
     }
 
@@ -1558,6 +1669,7 @@ sealed class MainForm : Form
                         if (int.TryParse(v, out int ac)) { Theme.Accent = Color.FromArgb(255, Color.FromArgb(ac)); swatches.Value = Theme.Accent; }
                         break;
                     case "blur": tglBlur.Checked = v == "1"; break;
+                    case "auto": tglAuto.Checked = v == "1"; break;
                     case "bgfollow": tglBg.Checked = v == "1"; break;
                     case "bgop": if (int.TryParse(v, out int op)) { sldOpacity.Value = op; Theme.Opacity = sldOpacity.Value; } break;
                 }
@@ -1577,7 +1689,7 @@ sealed class MainForm : Form
                 $"fps={cbFps.SelectedIndex}", $"codec={cbCodec.SelectedIndex}",
                 $"cursor={(chkCursor.Checked ? 1 : 0)}", $"tray={(chkTray.Checked ? 1 : 0)}",
                 $"accent={Theme.Accent.ToArgb()}", $"blur={(Theme.BlurOn ? 1 : 0)}",
-                $"bgfollow={(Theme.BgFollow ? 1 : 0)}", $"bgop={Theme.Opacity}"
+                $"auto={(tglAuto.Checked ? 1 : 0)}", $"bgfollow={(Theme.BgFollow ? 1 : 0)}", $"bgop={Theme.Opacity}"
             });
         }
         catch { }
@@ -1741,6 +1853,7 @@ sealed class MainForm : Form
             timer.Start();
             ShowPage(home);
             SetUiRecording(true);
+            recordingMutex = new System.Threading.Mutex(false, "ScreenRecRecording");
 
             if (chkTray.Checked)
             {
@@ -1791,8 +1904,11 @@ sealed class MainForm : Form
         tray.Visible = false;
     }
 
+    System.Threading.Mutex recordingMutex;   // tells the installer not to interrupt
+
     void CleanupRecorder()
     {
+        recordingMutex?.Dispose(); recordingMutex = null;
         try { rec?.Dispose(); } catch { }
         rec = null;
         GC.Collect();
