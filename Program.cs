@@ -29,7 +29,9 @@ static class Program
 // ================================ Theme ================================
 static class Theme
 {
-    public static readonly Color Bg      = Color.Black;
+    public static bool BgFollow;
+    public static int Opacity = 70;   // % colour layer over the blur
+    public static Color Bg => BgFollow && !BlurOn ? Mix(Color.Black, Accent, Opacity / 250.0) : Color.Black;
     public static readonly Color Frame   = Color.FromArgb(64, 64, 64);
     public static Color Accent = Color.FromArgb(222, 38, 72);
     public static bool BlurOn;
@@ -41,12 +43,13 @@ static class Theme
         Color.FromArgb((int)(a.R + (b.R - a.R) * t), (int)(a.G + (b.G - a.G) * t), (int)(a.B + (b.B - a.B) * t));
 
     // Dark tint used behind the blur: black with a hint of the accent colour
-    public static Color BlurTint() => Mix(Color.Black, Accent, 0.12);
+    public static Color BlurTint() => BgFollow ? Shade(Accent, 0.35) : Color.Black;
 
     // Fill a background. With blur ON the "black" background must stay transparent (alpha 0)
     // so the blurred desktop shows through; any other colour is painted normally.
     public static void FillBg(Graphics g, Rectangle r, Color c)
     {
+        if (c.ToArgb() == Color.Black.ToArgb()) c = Bg;
         if (BlurOn && c.ToArgb() == Bg.ToArgb())
         {
             var old = g.CompositingMode;
@@ -72,6 +75,7 @@ static class Reveal
     public const int Radius = 140;
     static readonly List<Control> items = new();
     static Point last = new(-9999, -9999);
+    static int tick;
 
     public static void Register(Control c) => items.Add(c);
 
@@ -86,7 +90,8 @@ static class Reveal
     public static void OnMove()
     {
         var p = Control.MousePosition;
-        if (p == last) return;
+        if (p == last || Environment.TickCount - tick < 15) return;
+        tick = Environment.TickCount;
         var prev = last; last = p;
         foreach (var c in items)
         {
@@ -164,6 +169,7 @@ static class Anim
         public Action<double> Step;
     }
 
+    [System.Runtime.InteropServices.DllImport("winmm.dll", EntryPoint = "timeBeginPeriod")] static extern int TimeBeginPeriod(int ms);
     static readonly List<Job> jobs = new();
     static System.Windows.Forms.Timer timer;
 
@@ -175,7 +181,8 @@ static class Anim
         jobs.Add(new Job { Key = key, Duration = durationMs, Delay = delayMs, Step = step });
         if (timer == null)
         {
-            timer = new System.Windows.Forms.Timer { Interval = 15 };
+            TimeBeginPeriod(1);   // smooth timer
+            timer = new System.Windows.Forms.Timer { Interval = 10 };
             timer.Tick += (_, _) => Tick();
         }
         timer.Start();
@@ -586,6 +593,28 @@ sealed class SwatchPicker : Control
     }
 }
 
+sealed class OpacitySlider : Control
+{
+    int value = 70;
+    public event Action Changed;
+    public int Value { get => value; set { this.value = Math.Clamp(value, 10, 95); Invalidate(); } }
+    public OpacitySlider() { DoubleBuffered = true; Cursor = Cursors.Hand; }
+    void Pick(int x) { Value = 10 + (x - 4) * 85 / Math.Max(1, Width - 58); Changed?.Invoke(); }
+    protected override void OnMouseDown(MouseEventArgs e) { Pick(e.X); base.OnMouseDown(e); }
+    protected override void OnMouseMove(MouseEventArgs e) { if (e.Button == MouseButtons.Left) Pick(e.X); base.OnMouseMove(e); }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        Theme.FillBg(g, ClientRectangle, Theme.Bg);
+        int w = Width - 58, x = 4 + (value - 10) * w / 85;
+        g.FillRectangle(Brushes.Gray, 4, 13, w, 2);
+        using var a = new SolidBrush(Theme.Accent);
+        g.FillRectangle(a, 4, 13, x - 4, 2);
+        g.FillRectangle(a, x - 4, 3, 8, 22);
+        TextRenderer.DrawText(g, value + "%", Font, new Point(w + 14, 4), Color.White);
+    }
+}
+
 // ========================= Pivot header (text tab) =========================
 sealed class PivotTab : Control
 {
@@ -809,7 +838,7 @@ sealed class DropList : Form
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
-        if (Theme.BlurOn) Blur.Set(Handle, Blur.Acrylic, Theme.BlurTint(), 0xB4);
+        if (Theme.BlurOn) Blur.Set(Handle, Blur.Acrylic, Theme.BlurTint(), Theme.Opacity * 255 / 100);
     }
 
     int Rows => ClientSize.Height / itemH;
@@ -907,6 +936,7 @@ sealed class DropList : Form
                 g.ResetClip();
             }
 
+            if (hover >= 0) Reveal.BorderGlow(g, rc, lastPt, 80, 170, 1);
             TextRenderer.DrawText(g, items[i], ItemFont, new Rectangle(12, rc.Y, Width - 28, itemH), Color.White,
                 TextFormatFlags.NoPadding | TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
                 TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
@@ -1024,6 +1054,8 @@ sealed class MainForm : Form
     readonly SwatchPicker swatches = new();
     readonly RevealButton btnCustom = new() { Text = "Custom color...", BaseColor = Theme.Button };
     readonly ToggleSwitch tglBlur = new();
+    readonly ToggleSwitch tglBg = new();
+    readonly OpacitySlider sldOpacity = new();
     readonly Label lblBlurDesc = new()
     {
         Text = "Acrylic blur behind the window. A lighter blur is used while you drag the window so it stays smooth.",
@@ -1129,6 +1161,7 @@ sealed class MainForm : Form
         tray.ContextMenuStrip = menu;
 
         LoadSettings();
+        ApplyTheme();
         txtFolder.Text = outDir;
         UpdateFreeSpace();
         UpdateSourceUi();
@@ -1136,6 +1169,22 @@ sealed class MainForm : Form
     }
 
     // ------------------------------ Layout ------------------------------
+[DllImport("dwmapi.dll")] static extern int DwmFlush();
+    void DragWindow()   // one move per screen refresh: keeps acrylic without moves piling up
+    {
+        var from = Cursor.Position; var origin = Location;
+        Capture = true;
+        while ((MouseButtons & MouseButtons.Left) != 0 && !IsDisposed)
+        {
+            var p = Cursor.Position;
+            var to = new Point(origin.X + p.X - from.X, origin.Y + p.Y - from.Y);
+            if (to != Location) Location = to;
+            DwmFlush();
+            Application.DoEvents();
+        }
+        Capture = false;
+    }
+
     void BuildTitleBar()
     {
         titleBar.SetBounds(1, 1, W - 2, TITLE_H);
@@ -1159,8 +1208,7 @@ sealed class MainForm : Form
         titleBar.MouseDown += (_, e) =>
         {
             if (e.Button != MouseButtons.Left) return;
-            ReleaseCapture();
-            SendMessage(Handle, WM_NCLBUTTONDOWN, (IntPtr)HTCAPTION, IntPtr.Zero);
+            DragWindow();
         };
 
         btnClose.SetBounds(W - 2 - 46, 0, 46, TITLE_H);
@@ -1315,6 +1363,13 @@ sealed class MainForm : Form
         tglBlur.Location = new Point(210, 146);
         lblBlurDesc.SetBounds(210, 184, 520, 44);
         panelPers.Controls.AddRange(new Control[] { swatches, btnCustom, tglBlur, lblBlurDesc });
+        panelPers.Controls.Add(new Label { Text = "Accent background", Left = 40, Top = 241, Width = 165, BackColor = Color.Transparent });
+        tglBg.Location = new Point(210, 236);
+        panelPers.Controls.Add(new Label { Text = "Color opacity", Left = 40, Top = 285, Width = 165, BackColor = Color.Transparent });
+        sldOpacity.SetBounds(210, 280, 260, 28);
+        panelPers.Controls.AddRange(new Control[] { tglBg, sldOpacity });
+        tglBg.CheckedChanged += (_, _) => { Theme.BgFollow = tglBg.Checked; ApplyTheme(); };
+        sldOpacity.Changed += () => { Theme.Opacity = sldOpacity.Value; ApplyTheme(); };
 
         ShowSettingsTab(0);
     }
@@ -1334,7 +1389,13 @@ sealed class MainForm : Form
     {
         Theme.Accent = c;
         swatches.Value = c;
-        if (Theme.BlurOn) ApplyBlur();
+        ApplyTheme();
+    }
+
+    void ApplyTheme()
+    {
+        foreach (var p in new[] { home, pageSource, pageSettings, panelRec, panelPers, titleBar }) p.BackColor = Theme.Bg;
+        ApplyBlur();
         Invalidate(true);
     }
 
@@ -1349,7 +1410,7 @@ sealed class MainForm : Form
     {
         if (!IsHandleCreated) return;
         if (!Theme.BlurOn) { Blur.Set(Handle, Blur.Off, Color.Black, 0); return; }
-        Blur.Set(Handle, dragging ? Blur.BlurBehind : Blur.Acrylic, Theme.BlurTint(), 0xB4);
+        Blur.Set(Handle, dragging ? Blur.BlurBehind : Blur.Acrylic, Theme.BlurTint(), Theme.Opacity * 255 / 100);
     }
 
     Panel currentPage;
@@ -1373,19 +1434,10 @@ sealed class MainForm : Form
     // Staggered entrance: the items of a page arrive one after another
     void Entrance(Control container, int dx, int dy)
     {
-        var items = new List<Control>();
-        Collect(container, items);
-        foreach (var c in items)
-            if (!homePos.ContainsKey(c)) homePos[c] = c.Location;
-
-        int i = 0;
-        foreach (var c in items.OrderBy(c => homePos[c].Y).ThenBy(c => homePos[c].X))
-        {
-            var h = homePos[c];
-            Anim.Run((c, "move"), 340,
-                t => c.Location = new Point(h.X + (int)Math.Round((1 - t) * dx), h.Y + (int)Math.Round((1 - t) * dy)),
-                Math.Min(i++, 8) * 25);
-        }
+        if (!homePos.ContainsKey(container)) homePos[container] = container.Location;
+        var h = homePos[container];
+        Anim.Run((container, "move"), 200, t => container.Location =
+            new Point(h.X + (int)Math.Round((1 - t) * dx / 2), h.Y + (int)Math.Round((1 - t) * dy / 2)));
     }
 
     static void Collect(Control parent, List<Control> into)
@@ -1506,6 +1558,8 @@ sealed class MainForm : Form
                         if (int.TryParse(v, out int ac)) { Theme.Accent = Color.FromArgb(255, Color.FromArgb(ac)); swatches.Value = Theme.Accent; }
                         break;
                     case "blur": tglBlur.Checked = v == "1"; break;
+                    case "bgfollow": tglBg.Checked = v == "1"; break;
+                    case "bgop": if (int.TryParse(v, out int op)) { sldOpacity.Value = op; Theme.Opacity = sldOpacity.Value; } break;
                 }
             }
         }
@@ -1522,7 +1576,8 @@ sealed class MainForm : Form
                 $"folder={outDir}", $"audio={cbAudio.SelectedIndex}", $"res={cbRes.SelectedIndex}",
                 $"fps={cbFps.SelectedIndex}", $"codec={cbCodec.SelectedIndex}",
                 $"cursor={(chkCursor.Checked ? 1 : 0)}", $"tray={(chkTray.Checked ? 1 : 0)}",
-                $"accent={Theme.Accent.ToArgb()}", $"blur={(Theme.BlurOn ? 1 : 0)}"
+                $"accent={Theme.Accent.ToArgb()}", $"blur={(Theme.BlurOn ? 1 : 0)}",
+                $"bgfollow={(Theme.BgFollow ? 1 : 0)}", $"bgop={Theme.Opacity}"
             });
         }
         catch { }

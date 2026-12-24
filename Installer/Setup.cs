@@ -497,6 +497,7 @@ namespace ScreenRecSetup
                     Reveal.FillGlow(g, lastPt, Dpi.P(100), 36);
                     g.ResetClip();
                 }
+                if (hover >= 0) Reveal.BorderGlow(g, rc, lastPt, Dpi.P(80), 170, 1);
                 TextRenderer.DrawText(g, items[i], ItemFont, new Rectangle(Dpi.P(10), rc.Y, Width - Dpi.P(20), rowH), Color.White,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding |
                     TextFormatFlags.SingleLine | TextFormatFlags.PathEllipsis);
@@ -746,7 +747,7 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
                 }
                 else pathBox.Text = list[i];
             };
-            hint1 = AddLabel(pFirst, "Click \u201Cnext\u201D to begin the installer", 97, 188, 380);
+            hint1 = AddLabel(pFirst, "Click \u201Cnext\u201D to begin the installer", 97, 188, 360);
             var next1 = AddButton(pFirst, "Next", 464);
             next1.Click += delegate
             {
@@ -776,7 +777,8 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
             link.Font = new Font(bodyFont, FontStyle.Underline);
             link.Cursor = Cursors.Hand;
             link.Click += delegate { using (var t = new TermsForm()) t.ShowDialog(this); };
-            AddLabel(pTerms, "Click \u201Cnext\u201D to begin the installer", 97, 188, 380);
+            AddLabel(pTerms, "Click \u201Cnext\u201D to begin the installer", 97, 188, 228);
+            AddButton(pTerms, "Back", 331).Click += delegate { ShowPage(pFirst); };
             btnNext2 = AddButton(pTerms, "Next", 464);
             btnNext2.Enabled = false;
             chkAgree.CheckedChanged += delegate { btnNext2.Enabled = chkAgree.Checked; };
@@ -798,15 +800,7 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
             open.Cursor = Cursors.Hand;
             open.Click += delegate { chkOpen.Checked = !chkOpen.Checked; };
             var exit4 = AddButton(pDone, "Exit", 464);
-            exit4.Click += delegate
-            {
-                if (chkOpen.Checked)
-                {
-                    try { Process.Start(new ProcessStartInfo(Path.Combine(installDir, "ScreenRec.exe")) { WorkingDirectory = installDir }); }
-                    catch { }
-                }
-                Close();
-            };
+            exit4.Click += delegate { Close(); };
         }
 
         void BuildProgress(Page p, string status)
@@ -953,12 +947,13 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
         {
             pFirst = NewPage();
             AddLabel(pFirst, "Welcome to ScreenRec Installer", 97, 111, 420);
-            AddLabel(pFirst, "Click \u201Cnext\u201D to begin the installer", 97, 143.5, 380);
+            AddLabel(pFirst, "Click \u201Cnext\u201D to begin the installer", 97, 143.5, 360);
             var next = AddButton(pFirst, "Next", 464);
             next.Click += delegate { ShowPage(pConfirm); };
 
             pConfirm = NewPage();
             AddLabel(pConfirm, "Are you sure you want to uninstall?", 97, 89, 380);
+            AddButton(pConfirm, "Back", 210).Click += delegate { ShowPage(pFirst); };
             var yes = AddButton(pConfirm, "Yes", 331);
             var exit2 = AddButton(pConfirm, "Exit", 464);
             exit2.Click += delegate { Close(); };
@@ -1138,6 +1133,22 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
             Reveal.Clear();
         }
 
+[DllImport("dwmapi.dll")] static extern int DwmFlush();
+    void DragWindow()   // one move per screen refresh: keeps acrylic without moves piling up
+    {
+        var from = Cursor.Position; var origin = Location;
+        Capture = true;
+        while ((MouseButtons & MouseButtons.Left) != 0 && !IsDisposed)
+        {
+            var p = Cursor.Position;
+            var to = new Point(origin.X + p.X - from.X, origin.Y + p.Y - from.Y);
+            if (to != Location) Location = to;
+            DwmFlush();
+            Application.DoEvents();
+        }
+        Capture = false;
+    }
+
         void SlideTick(object s, EventArgs e)
         {
             slideStep++;
@@ -1168,8 +1179,6 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
         protected override void WndProc(ref Message m)
         {
             // acrylic makes dragging laggy on Windows 10: use the lighter blur while the window is moving
-            if (m.Msg == WM_ENTERSIZEMOVE) Blur.Set(Handle, Blur.BlurBehind, Color.Black, 0xCC);
-            else if (m.Msg == WM_EXITSIZEMOVE) Blur.Set(Handle, Blur.Acrylic, Color.Black, 0xCC);
             base.WndProc(ref m);
         }
 
@@ -1178,15 +1187,31 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
             base.OnMouseDown(e);
             if (e.Button == MouseButtons.Left && e.Y < Dpi.P(PageTop))
             {
-                ReleaseCapture();
-                SendMessage(Handle, WM_NCLBUTTONDOWN, (IntPtr)HTCAPTION, IntPtr.Zero);
+                DragWindow();
             }
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
-            if (working) e.Cancel = true;   // never leave a half-finished install/uninstall
+            if (e.CloseReason != CloseReason.WindowsShutDown)
+            {
+                if (working)
+                {
+                    e.Cancel = true;
+                    MessageBox.Show(this, "Please wait until the current step finishes.", Text);
+                }
+                else if (MessageBox.Show(this, "Are you sure you want to exit the installer?", Text,
+                             MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                    e.Cancel = true;
+            }
             base.OnFormClosing(e);
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            base.OnFormClosed(e);
+            if (mode == Mode.Install && cur == pDone && chkOpen.Checked)
+                try { Process.Start(new ProcessStartInfo(Path.Combine(installDir, "ScreenRec.exe")) { WorkingDirectory = installDir }); } catch { }
         }
 
         protected override void OnPaint(PaintEventArgs e)
