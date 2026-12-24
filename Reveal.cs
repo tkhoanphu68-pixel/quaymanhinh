@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
@@ -16,13 +17,43 @@ static class Reveal
 
     static readonly Dictionary<Control, Light> items = new Dictionary<Control, Light>();
 
+    // Mouse reports can arrive much faster than Windows can present frames.
+    // Sample immediately, then at most once per tick, including the final move.
+    static readonly System.Windows.Forms.Timer frame = new System.Windows.Forms.Timer { Interval = 15 };
+    static bool pending;
+    static readonly Dictionary<(int radius, int alpha), Bitmap> textures = new Dictionary<(int, int), Bitmap>();
+
+    static Reveal()
+    {
+        frame.Tick += (s, e) =>
+        {
+            if (pending) Refresh();
+            else frame.Stop();
+        };
+    }
+
+    public static void RequestMove()
+    {
+        if (frame.Enabled) { pending = true; return; }
+        Refresh();
+        frame.Start();
+    }
+
     [DllImport("user32.dll")]
     static extern IntPtr WindowFromPoint(Point point);
 
     public static void Register(Control c, int radius)
     {
         items.Add(c, new Light { Radius = radius });
-        c.Disposed += (s, e) => items.Remove(c);
+        c.Disposed += (s, e) =>
+        {
+            items.Remove(c);
+            if (items.Count != 0) return;
+            frame.Stop();
+            pending = false;
+            foreach (var bitmap in textures.Values) bitmap.Dispose();
+            textures.Clear();
+        };
         c.EnabledChanged += (s, e) => Refresh();
         c.VisibleChanged += (s, e) => Refresh();
     }
@@ -31,6 +62,7 @@ static class Reveal
 
     public static void Refresh()
     {
+        pending = false;
         var screen = Control.MousePosition;
         // A drop-down or another window may cover the form, even during mouse capture.
         var handle = WindowFromPoint(screen);
@@ -50,7 +82,39 @@ static class Reveal
         Update(screen, hit);
     }
 
-    public static void Clear() => Update(Point.Empty, null);
+    public static void Clear()
+    {
+        pending = false;
+        frame.Stop();
+        Update(Point.Empty, null);
+    }
+
+    static Rectangle Footprint(Point center, int radius) =>
+        new Rectangle(center.X - radius, center.Y - radius, radius * 2, radius * 2);
+
+    // Erase the old footprint as well as painting the new one. For a gap
+    // only the edge strips change, so the interior can stay untouched.
+    static void Repaint(Control c, Point? before, Point? after, int radius)
+    {
+        var bounds = c.ClientRectangle;
+        var dirty = Footprint(before ?? after.Value, radius);
+        if (before.HasValue && after.HasValue)
+            dirty = Rectangle.Union(dirty, Footprint(after.Value, radius));
+        dirty.Intersect(bounds);
+        if (dirty.Width <= 0 || dirty.Height <= 0) return;
+
+        if ((before.HasValue && bounds.Contains(before.Value)) ||
+            (after.HasValue && bounds.Contains(after.Value)))
+        {
+            c.Invalidate(dirty);
+            return;
+        }
+
+        if (dirty.Top == bounds.Top) c.Invalidate(new Rectangle(dirty.Left, dirty.Top, dirty.Width, 1));
+        if (dirty.Bottom == bounds.Bottom) c.Invalidate(new Rectangle(dirty.Left, dirty.Bottom - 1, dirty.Width, 1));
+        if (dirty.Left == bounds.Left) c.Invalidate(new Rectangle(dirty.Left, dirty.Top, 1, dirty.Height));
+        if (dirty.Right == bounds.Right) c.Invalidate(new Rectangle(dirty.Right - 1, dirty.Top, 1, dirty.Height));
+    }
 
     static void Update(Point screen, Control hit)
     {
@@ -72,8 +136,9 @@ static class Reveal
 
             // Invalidate both newly lit controls and those that just lost the light.
             if (next == light.Center) continue;
+            var before = light.Center;
             light.Center = next;
-            if (c.IsHandleCreated && c.Visible) c.Invalidate();
+            if (c.IsHandleCreated && c.Visible) Repaint(c, before, next, light.Radius);
         }
     }
 
@@ -84,27 +149,58 @@ static class Reveal
         return dx < radius && dy < radius && dx * dx + dy * dy < radius * radius;
     }
 
-    public static void FillGlow(Graphics g, Point p, int radius, int alpha)
+    // Render each fixed intensity once. Animated opacity is applied at draw
+    // time so the cache never holds a separate bitmap for every animation step.
+    static Bitmap Texture(int radius, int alpha)
     {
+        if (textures.TryGetValue((radius, alpha), out var bitmap)) return bitmap;
+        int size = radius * 2;
+        bitmap = new Bitmap(size, size, PixelFormat.Format32bppPArgb);
+        using var surface = Graphics.FromImage(bitmap);
         using var path = new GraphicsPath();
-        path.AddEllipse(p.X - radius, p.Y - radius, radius * 2, radius * 2);
+        path.AddEllipse(0, 0, size, size);
         using var brush = new PathGradientBrush(path)
         {
-            CenterPoint = p,
+            CenterPoint = new Point(radius, radius),
             CenterColor = Color.FromArgb(alpha, 255, 255, 255),
             SurroundColors = new[] { Color.FromArgb(0, 255, 255, 255) }
         };
-        g.FillPath(brush, path);
+        surface.FillPath(brush, path);
+        textures.Add((radius, alpha), bitmap);
+        return bitmap;
+    }
+
+    public static void FillGlow(Graphics g, Point p, int radius, int alpha, double opacity = 1)
+    {
+        if (opacity <= 0) return;
+        var bitmap = Texture(radius, alpha);
+        var rect = Footprint(p, radius);
+        if (opacity >= 1)
+        {
+            g.DrawImage(bitmap, rect, 0, 0, rect.Width, rect.Height, GraphicsUnit.Pixel);
+            return;
+        }
+        using var fade = new ImageAttributes();
+        fade.SetColorMatrix(new ColorMatrix { Matrix33 = (float)opacity });
+        g.DrawImage(bitmap, rect, 0, 0, rect.Width, rect.Height, GraphicsUnit.Pixel, fade);
     }
 
     public static void BorderGlow(Graphics g, Rectangle r, Point p, int radius, int alpha, int thickness)
     {
         if (!Near(r, p, radius)) return;
-        var state = g.Save();
-        g.IntersectClip(r);
-        g.ExcludeClip(Rectangle.Inflate(r, -thickness, -thickness));
-        FillGlow(g, p, radius, alpha);
-        g.Restore(state);
+        var bitmap = Texture(radius, alpha);
+        var light = Footprint(p, radius);
+        // Copy only the intersecting pixels. Never blend a corner twice.
+        void Strip(int x, int y, int width, int height)
+        {
+            var dst = Rectangle.Intersect(light, new Rectangle(x, y, width, height));
+            if (dst.Width <= 0 || dst.Height <= 0) return;
+            g.DrawImage(bitmap, dst, dst.X - light.X, dst.Y - light.Y, dst.Width, dst.Height, GraphicsUnit.Pixel);
+        }
+        Strip(r.Left, r.Top, r.Width, thickness);
+        Strip(r.Left, r.Bottom - thickness, r.Width, thickness);
+        Strip(r.Left, r.Top + thickness, thickness, r.Height - 2 * thickness);
+        Strip(r.Right - thickness, r.Top + thickness, thickness, r.Height - 2 * thickness);
     }
 }
 
@@ -114,7 +210,8 @@ sealed class RevealFilter : IMessageFilter
     public bool PreFilterMessage(ref Message m)
     {
         // WM_MOUSELEAVE also fires when crossing between child windows.
-        if (m.Msg == WM_MOUSEMOVE || m.Msg == WM_MOUSELEAVE) Reveal.Refresh();
+        if (m.Msg == WM_MOUSEMOVE) Reveal.RequestMove();
+        else if (m.Msg == WM_MOUSELEAVE) Reveal.Refresh();
         return false;
     }
 }

@@ -129,9 +129,14 @@ static class Anim
         public Action<double> Step;
     }
 
-    [System.Runtime.InteropServices.DllImport("winmm.dll", EntryPoint = "timeBeginPeriod")] static extern int TimeBeginPeriod(int ms);
     static readonly List<Job> jobs = new();
     static System.Windows.Forms.Timer timer;
+
+    public static void Cancel(object key)
+    {
+        jobs.RemoveAll(j => j.Key.Equals(key));
+        if (jobs.Count == 0) timer?.Stop();
+    }
 
     // step receives 0..1 (decelerate curve). A new job with the same key replaces the old one.
     public static void Run(object key, int durationMs, Action<double> step, int delayMs = 0)
@@ -141,8 +146,7 @@ static class Anim
         jobs.Add(new Job { Key = key, Duration = durationMs, Delay = delayMs, Step = step });
         if (timer == null)
         {
-            TimeBeginPeriod(1);   // smooth timer
-            timer = new System.Windows.Forms.Timer { Interval = 10 };
+            timer = new System.Windows.Forms.Timer { Interval = 15 };
             timer.Tick += (_, _) => Tick();
         }
         timer.Start();
@@ -176,37 +180,60 @@ sealed class Tile : Control
 
     public string Glyph    { get => glyph;    set { glyph = value;    Invalidate(); } }
     public string Title    { get => title;    set { title = value;    Invalidate(); } }
-    public string Subtitle { get => subtitle; set { subtitle = value; Invalidate(); } }
+    public string Subtitle { get => subtitle; set { if (subtitle != value) { subtitle = value; Invalidate(); } } }
     public bool Filled     { get => filled;   set { filled = value;   Invalidate(); } }
 
     public Tile()
     {
-        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+        SetStyle(ControlStyles.Opaque | ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                  ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         Cursor = Cursors.Hand;
         Reveal.Register(this, Radius);
     }
 
-    void AnimateHover(double to)
+    void StartHover()
     {
-        double from = hover;
-        Anim.Run((this, "hover"), 200, t => { hover = from + (to - from) * t; Invalidate(); });
+        Anim.Run((this, "hover"), 200, t =>
+        {
+            int alpha = filled ? 55 : 36;
+            int previous = (int)Math.Round(hover * alpha);
+            hover = t;
+            if ((int)Math.Round(hover * alpha) != previous) Invalidate();
+        });
+    }
+
+    void EndHover()
+    {
+        // Only the inside of the hovered tile uses this animation.
+        Anim.Cancel((this, "hover"));
+        hover = 0;
     }
 
     void AnimatePress(double to, int ms)
     {
         double from = press;
-        Anim.Run((this, "press"), ms, t => { press = from + (to - from) * t; Invalidate(); });
+        Anim.Run((this, "press"), ms, t =>
+        {
+            double next = from + (to - from) * t;
+            bool changed = Math.Round(press * 5) != Math.Round(next * 5) || (press > 0.5) != (next > 0.5);
+            press = next;
+            if (changed) Invalidate();
+        });
     }
 
-    protected override void OnMouseEnter(EventArgs e) { AnimateHover(1); base.OnMouseEnter(e); }
-    protected override void OnMouseLeave(EventArgs e) { AnimateHover(0); if (press > 0) AnimatePress(0, 200); base.OnMouseLeave(e); }
+    protected override void OnMouseEnter(EventArgs e) { StartHover(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { EndHover(); if (press > 0) AnimatePress(0, 200); base.OnMouseLeave(e); }
     protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) AnimatePress(1, 110); base.OnMouseDown(e); }
     protected override void OnMouseUp(MouseEventArgs e) { if (press > 0) AnimatePress(0, 260); base.OnMouseUp(e); }
     protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
     protected override void OnVisibleChanged(EventArgs e)
     {
-        if (!Visible) { AnimateHover(0); AnimatePress(0, 1); }
+        if (!Visible)
+        {
+            EndHover();
+            Anim.Cancel((this, "press"));
+            press = 0;
+        }
         base.OnVisibleChanged(e);
     }
 
@@ -220,7 +247,7 @@ sealed class Tile : Control
 
         Color back = filled ? Theme.Shade(Theme.Accent, 0.76) : Theme.Bg;
         if (!filled && press > 0.5) back = Color.FromArgb(24, 24, 24);
-        Theme.FillBg(g, ClientRectangle, Theme.Bg);
+        if (inset != 0) Theme.FillBg(g, ClientRectangle, Theme.Bg);
         Theme.FillBg(g, face, back);
 
         if (on && Reveal.Center(this) is Point p)
@@ -228,15 +255,21 @@ sealed class Tile : Control
             bool inside = ClientRectangle.Contains(p);
             if (inside && hover > 0.02)
             {
-                var state = g.Save();
-                g.IntersectClip(face);
-                Reveal.FillGlow(g, p, Radius, Math.Max(1, (int)((filled ? 55 : 36) * hover)));
-                g.Restore(state);
+                if (inset == 0) Reveal.FillGlow(g, p, Radius, filled ? 55 : 36, hover);
+                else
+                {
+                    var state = g.Save();
+                    g.IntersectClip(face);
+                    Reveal.FillGlow(g, p, Radius, filled ? 55 : 36, hover);
+                    g.Restore(state);
+                }
             }
             int alpha = inside ? (filled ? 170 : 200) : 125;
             Reveal.BorderGlow(g, face, p, Radius, alpha, inside ? 2 : 1);
         }
 
+        // A narrow invalidated edge cannot touch the icon or the labels.
+        if (!e.ClipRectangle.IntersectsWith(Rectangle.Inflate(ClientRectangle, -2, -2))) return;
         Color iconCol  = !on ? Color.FromArgb(90, 90, 90) : (filled ? Color.White : Theme.Accent);
         Color titleCol = !on ? Color.FromArgb(110, 110, 110) : Color.White;
         Color subCol   = !on ? Color.FromArgb(90, 90, 90) : (filled ? Color.FromArgb(245, 215, 220) : Theme.SubText);
@@ -847,10 +880,12 @@ sealed class DropList : Form
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
+        int previous = hover;
         lastPt = e.Location;
         int i = top + e.Y / itemH;
         hover = (e.Y >= 0 && i < items.Count) ? i : -1;
-        Invalidate();
+        if (previous != hover && previous >= top) Invalidate(new Rectangle(0, (previous - top) * itemH, Width, itemH));
+        if (hover >= top) Invalidate(new Rectangle(0, (hover - top) * itemH, Width, itemH));
         base.OnMouseMove(e);
     }
 
@@ -895,6 +930,7 @@ sealed class DropList : Form
             int i = top + r;
             if (i >= items.Count) break;
             var rc = new Rectangle(0, r * itemH, Width, itemH);
+            if (!e.ClipRectangle.IntersectsWith(rc)) continue;
 
             Color? bg = null;
             if (i == selected) bg = i == hover ? Theme.Shade(Theme.Accent, 0.58) : Theme.Shade(Theme.Accent, 0.42);
@@ -903,9 +939,10 @@ sealed class DropList : Form
 
             if (i == hover)   // Reveal light inside the hovered row
             {
-                g.SetClip(rc);
+                var saved = g.Save();
+                g.IntersectClip(rc);
                 Reveal.FillGlow(g, lastPt, 110, 38);
-                g.ResetClip();
+                g.Restore(saved);
             }
 
             if (i == hover) Reveal.BorderGlow(g, rc, lastPt, 80, 170, 1);
@@ -1015,6 +1052,7 @@ sealed class MainForm : Form
     readonly FieldBox txtFolder = new();
     readonly RevealButton btnBrowse = new() { Text = "Browse...", BaseColor = Theme.Button };
     readonly Label lblFree = new() { AutoSize = false, ForeColor = Theme.SubText, BackColor = Color.Transparent };
+    readonly CheckBox chkFixedFps = new() { Text = "Fixed FPS", AutoSize = true, BackColor = Color.Transparent, ForeColor = Color.White };
     readonly CheckBox chkCursor = new() { Text = "Show mouse cursor", Checked = true, AutoSize = true };
     readonly CheckBox chkTray   = new() { Text = "Minimize to tray while recording", Checked = true, AutoSize = true };
 
@@ -1030,11 +1068,11 @@ sealed class MainForm : Form
     readonly OpacitySlider sldOpacity = new();
     readonly Label lblBlurDesc = new()
     {
-        Text = "Acrylic blur behind the window. A lighter blur is used while you drag the window so it stays smooth.",
+        Text = "Acrylic blur behind the window. A lighter blur is used while dragging the window or recording.",
         ForeColor = Theme.SubText, BackColor = Color.Transparent, Font = new Font("Segoe UI", 9.5f)
     };
 
-    readonly System.Windows.Forms.Timer timer = new() { Interval = 500 };
+    readonly System.Windows.Forms.Timer timer = new() { Interval = 1000 };
     readonly NotifyIcon tray = new() { Icon = SystemIcons.Application, Text = "ScreenRec" };
     readonly RevealFilter revealFilter = new();
 
@@ -1117,11 +1155,10 @@ sealed class MainForm : Form
         cbSource.SelectedIndexChanged += (_, _) => { UpdateSourceUi(); UpdateSummary(); };
         cbRes.SelectedIndexChanged += (_, _) => UpdateSummary();
         cbFps.SelectedIndexChanged += (_, _) => UpdateSummary();
-        timer.Tick += (_, _) =>
-        {
-            tRec.Subtitle = $"{sw.Elapsed:hh\\:mm\\:ss}  •  Press F9 to stop";
-            lblStatus.Text = "Recording...";
-        };
+        chkFixedFps.CheckedChanged += (_, _) => UpdateSummary();
+        timer.Tick += (_, _) => UpdateRecordingClock();
+        VisibleChanged += (_, _) => SyncRecordingClock();
+        Resize += (_, _) => SyncRecordingClock();
 
         tray.Visible = false;
         tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) RestoreFromTray(); };
@@ -1140,20 +1177,14 @@ sealed class MainForm : Form
     }
 
     // ------------------------------ Layout ------------------------------
-[DllImport("dwmapi.dll")] static extern int DwmFlush();
-    void DragWindow()   // one move per screen refresh: keeps acrylic without moves piling up
+    void DragWindow()
     {
-        var from = Cursor.Position; var origin = Location;
-        Capture = true;
-        while ((MouseButtons & MouseButtons.Left) != 0 && !IsDisposed)
-        {
-            var p = Cursor.Position;
-            var to = new Point(origin.X + p.X - from.X, origin.Y + p.Y - from.Y);
-            if (to != Location) Location = to;
-            DwmFlush();
-            Application.DoEvents();
-        }
-        Capture = false;
+        // Let the system move the window. WM_ENTERSIZEMOVE / WM_EXITSIZEMOVE
+        // switch the backdrop without a nested DoEvents loop on the UI thread.
+        var p = Cursor.Position;
+        ReleaseCapture();
+        SendMessage(Handle, WM_NCLBUTTONDOWN, (IntPtr)HTCAPTION,
+            (IntPtr)((p.X & 0xffff) | (p.Y << 16)));
     }
 
     void BuildTitleBar()
@@ -1291,6 +1322,8 @@ sealed class MainForm : Form
         int y = 8;
         y = AddRow(panelRec, y, "Audio", cbAudio);
         y = AddRow(panelRec, y, "Resolution", cbRes);
+        chkFixedFps.Location = new Point(558, y + 5);
+        panelRec.Controls.Add(chkFixedFps);
         y = AddRow(panelRec, y, "Frame rate (FPS)", cbFps);
         y = AddRow(panelRec, y, "Video codec", cbCodec);
 
@@ -1411,7 +1444,8 @@ sealed class MainForm : Form
 
     void ShowSettingsTab(int i)
     {
-        if (currentTab >= 0 && currentTab != i) Entrance(i == 0 ? panelRec : i == 1 ? panelPers : panelUpd, i > currentTab ? 70 : -70, 0);
+        if (currentTab == i) return;
+        if (currentTab >= 0) Entrance(i == 0 ? panelRec : i == 1 ? panelPers : panelUpd, i > currentTab ? 70 : -70, 0);
         currentTab = i;
         panelRec.Visible = i == 0;
         panelPers.Visible = i == 1;
@@ -1442,12 +1476,12 @@ sealed class MainForm : Form
         if (d.ShowDialog(this) == DialogResult.OK) SetAccent(d.Color);
     }
 
-    // Acrylic when idle, lighter blur-behind while the window is being dragged (acrylic makes dragging laggy)
+    // Use the lighter backdrop during capture and native window moves.
     void ApplyBlur(bool dragging = false)
     {
         if (!IsHandleCreated) return;
         if (!Theme.BlurOn) { Blur.Set(Handle, Blur.Off, Color.Black, 0); return; }
-        Blur.Set(Handle, dragging ? Blur.BlurBehind : Blur.Acrylic, Theme.BlurTint(), Theme.Opacity * 255 / 100);
+        Blur.Set(Handle, dragging || recording ? Blur.BlurBehind : Blur.Acrylic, Theme.BlurTint(), Theme.Opacity * 255 / 100);
     }
 
     Panel currentPage;
@@ -1456,7 +1490,8 @@ sealed class MainForm : Form
 
     void ShowPage(Panel target)
     {
-        if (currentPage != null && currentPage != target)
+        if (currentPage == target) return;
+        if (currentPage != null)
         {
             // Windows 10 style: a new page rises from below, going back slides in from the left
             if (target == home) Entrance(target, -56, 0);
@@ -1468,25 +1503,25 @@ sealed class MainForm : Form
         Reveal.Refresh();
     }
 
-    // Staggered entrance: the items of a page arrive one after another
+    // Slide the visible panel, skipping ticks that round to the same pixel.
     void Entrance(Control container, int dx, int dy)
     {
         if (!homePos.ContainsKey(container)) homePos[container] = container.Location;
         var h = homePos[container];
         Anim.Run((container, "move"), 200, t =>
         {
-            container.Location = new Point(h.X + (int)Math.Round((1 - t) * dx / 2), h.Y + (int)Math.Round((1 - t) * dy / 2));
-            Reveal.Refresh();
+            // A hotkey can hide the form during a transition. Always restore
+            // the resting position before the panel is shown again.
+            if (t > 0 && !container.Visible)
+            {
+                if (container.Location != h) container.Location = h;
+                return;
+            }
+            var next = new Point(h.X + (int)Math.Round((1 - t) * dx / 2), h.Y + (int)Math.Round((1 - t) * dy / 2));
+            if (container.Location == next) return;
+            container.Location = next;
+            if (container.Visible) Reveal.Refresh();
         });
-    }
-
-    static void Collect(Control parent, List<Control> into)
-    {
-        foreach (Control c in parent.Controls)
-        {
-            if (c is Surface) Collect(c, into);   // animate what is inside the panel, not the panel
-            else into.Add(c);
-        }
     }
 
     protected override void OnShown(EventArgs e)
@@ -1503,7 +1538,8 @@ sealed class MainForm : Form
         string src = cbSource.SelectedIndex switch { 1 => "Region", 2 => "Window", _ => "Full screen" };
         string res = cbRes.SelectedIndex == 0 ? "Native" : (string)cbRes.SelectedItem;
         tRec.Title = "Record screen";
-        tRec.Subtitle = $"{src}  •  {res}  •  {cbFps.SelectedItem} FPS  •  F9";
+        string rate = chkFixedFps.Checked ? $"{cbFps.SelectedItem} FPS" : $"Up to {cbFps.SelectedItem} FPS";
+        tRec.Subtitle = $"{src}  •  {res}  •  {rate}  •  F9";
     }
 
     // ---------------------------- Capture source ----------------------------
@@ -1593,6 +1629,7 @@ sealed class MainForm : Form
                     case "audio": Sel(cbAudio); break;
                     case "res": Sel(cbRes); break;
                     case "fps": Sel(cbFps); break;
+                    case "fixedfps": chkFixedFps.Checked = v == "1"; break;
                     case "codec": Sel(cbCodec); break;
                     case "cursor": chkCursor.Checked = v == "1"; break;
                     case "tray": chkTray.Checked = v == "1"; break;
@@ -1617,7 +1654,7 @@ sealed class MainForm : Form
             File.WriteAllLines(settingsFile, new[]
             {
                 $"folder={outDir}", $"audio={cbAudio.SelectedIndex}", $"res={cbRes.SelectedIndex}",
-                $"fps={cbFps.SelectedIndex}", $"codec={cbCodec.SelectedIndex}",
+                $"fps={cbFps.SelectedIndex}", $"fixedfps={(chkFixedFps.Checked ? 1 : 0)}", $"codec={cbCodec.SelectedIndex}",
                 $"cursor={(chkCursor.Checked ? 1 : 0)}", $"tray={(chkTray.Checked ? 1 : 0)}",
                 $"accent={Theme.Accent.ToArgb()}", $"blur={(Theme.BlurOn ? 1 : 0)}",
                 $"auto={(tglAuto.Checked ? 1 : 0)}", $"bgfollow={(Theme.BgFollow ? 1 : 0)}", $"bgop={Theme.Opacity}"
@@ -1638,8 +1675,16 @@ sealed class MainForm : Form
     protected override void WndProc(ref Message m)
     {
         if (m.Msg == WM_HOTKEY && m.WParam.ToInt32() == HOTKEY_ID) Toggle();
-        else if (m.Msg == WM_ENTERSIZEMOVE && Theme.BlurOn) ApplyBlur(true);   // drag starts: cheap blur
-        else if (m.Msg == WM_EXITSIZEMOVE && Theme.BlurOn) ApplyBlur(false);   // drag ends: acrylic again
+        else if (m.Msg == WM_ENTERSIZEMOVE)
+        {
+            Reveal.Clear();
+            if (Theme.BlurOn) ApplyBlur(true);
+        }
+        else if (m.Msg == WM_EXITSIZEMOVE)
+        {
+            if (Theme.BlurOn) ApplyBlur(false);
+            Reveal.Refresh();
+        }
         base.WndProc(ref m);
     }
 
@@ -1656,7 +1701,8 @@ sealed class MainForm : Form
 
     void Toggle()
     {
-        if (!recording) Start(); else Stop();
+        if (recording) Stop();
+        else if (rec == null) Start();  // the previous file may still be finalizing
     }
 
     // --------------------------- Recorder options ---------------------------
@@ -1701,6 +1747,7 @@ sealed class MainForm : Form
             size = new ScreenSize(w, targetH);
         }
 
+        src.IsVideoFramePreviewEnabled = false;
         int fps = int.Parse((string)cbFps.SelectedItem);
         int audioMode = cbAudio.SelectedIndex; // 0 = system, 1 = system + mic, 2 = none
 
@@ -1722,6 +1769,7 @@ sealed class MainForm : Form
             OutputOptions = new OutputOptions
             {
                 RecorderMode = RecorderMode.Video,
+                IsVideoFramePreviewEnabled = false,
                 OutputFrameSize = size,          // null = keep source size
                 Stretch = StretchMode.Uniform
             },
@@ -1736,8 +1784,10 @@ sealed class MainForm : Form
             VideoEncoderOptions = new VideoEncoderOptions
             {
                 Framerate = fps,
-                IsFixedFramerate = true,
-                IsHardwareEncodingEnabled = true,   // GPU encoding -> near-zero CPU
+                // Avoid sending duplicate frames for a static desktop unless CFR is requested.
+                IsFixedFramerate = chkFixedFps.Checked,
+                IsThrottlingDisabled = false,
+                IsHardwareEncodingEnabled = true,
                 IsLowLatencyEnabled = true,
                 IsMp4FastStartEnabled = true,
                 Encoder = encoder,
@@ -1745,7 +1795,9 @@ sealed class MainForm : Form
             },
             MouseOptions = new MouseOptions
             {
-                IsMousePointerEnabled = chkCursor.Checked
+                IsMousePointerEnabled = chkCursor.Checked,
+                IsMouseClicksDetected = false,
+                MouseClickDetectionMode = MouseDetectionMode.Polling
             }
         };
     }
@@ -1781,7 +1833,6 @@ sealed class MainForm : Form
             rec.Record(file);
 
             sw.Restart();
-            timer.Start();
             ShowPage(home);
             SetUiRecording(true);
             recordingMutex = new System.Threading.Mutex(false, "ScreenRecRecording");
@@ -1794,6 +1845,7 @@ sealed class MainForm : Form
         }
         catch (Exception ex)
         {
+            if (recording) SetUiRecording(false);
             lblStatus.Text = "Error: " + ex.Message + (cbCodec.SelectedIndex == 1 ? " (try H.264 instead)" : "");
             CleanupRecorder();
         }
@@ -1801,27 +1853,40 @@ sealed class MainForm : Form
 
     void Stop()
     {
-        timer.Stop();
-        sw.Stop();
         SetUiRecording(false);
         lblStatus.Text = "Saving file...";
-        try { rec?.Stop(); } catch (Exception ex) { lblStatus.Text = "Error: " + ex.Message; }
+        try { rec?.Stop(); }
+        catch (Exception ex) { lblStatus.Text = "Error: " + ex.Message; CleanupRecorder(); }
         RestoreFromTray();
+    }
+
+    void UpdateRecordingClock()
+    {
+        tRec.Subtitle = $"{sw.Elapsed:hh\\:mm\\:ss}  •  Press F9 to stop";
+    }
+
+    void SyncRecordingClock()
+    {
+        bool showTime = recording && Visible && WindowState != FormWindowState.Minimized;
+        if (showTime && !timer.Enabled) UpdateRecordingClock();
+        timer.Enabled = showTime;
     }
 
     void SetUiRecording(bool on)
     {
         recording = on;
+        SyncRecordingClock();
+        if (Theme.BlurOn) ApplyBlur();
         tSource.Enabled = tSettings.Enabled = !on;
         if (on)
         {
             tRec.Title = "Stop recording";
-            tRec.Subtitle = "00:00:00  •  Press F9 to stop";
+            lblStatus.Text = "Recording...";
             tRec.Glyph = "\uE15B";
         }
         else
         {
-            timer.Stop();
+            sw.Stop();
             tRec.Glyph = "\uE714";
             UpdateSummary();
         }
@@ -1842,6 +1907,5 @@ sealed class MainForm : Form
         recordingMutex?.Dispose(); recordingMutex = null;
         try { rec?.Dispose(); } catch { }
         rec = null;
-        GC.Collect();
     }
 }

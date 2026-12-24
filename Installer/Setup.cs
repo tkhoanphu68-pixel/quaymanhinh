@@ -391,10 +391,12 @@ namespace ScreenRecSetup
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
+            int previous = hover;
             lastPt = e.Location;
             int i = e.Y / rowH;
             hover = (e.Y >= 0 && i < items.Count) ? i : -1;
-            Invalidate();
+            if (previous != hover && previous >= 0) Invalidate(new Rectangle(0, previous * rowH, Width, rowH));
+            if (hover >= 0) Invalidate(new Rectangle(0, hover * rowH, Width, rowH));
             base.OnMouseMove(e);
         }
 
@@ -418,12 +420,14 @@ namespace ScreenRecSetup
             for (int i = 0; i < items.Count; i++)
             {
                 var rc = new Rectangle(0, i * rowH, Width, rowH);
+                if (!e.ClipRectangle.IntersectsWith(rc)) continue;
                 if (i == hover)
                 {
                     using (var b = new SolidBrush(Color.FromArgb(58, 58, 58))) g.FillRectangle(b, rc);
-                    g.SetClip(rc);
+                    var saved = g.Save();
+                    g.IntersectClip(rc);
                     Reveal.FillGlow(g, lastPt, Dpi.P(100), 36);
-                    g.ResetClip();
+                    g.Restore(saved);
                 }
                 if (i == hover) Reveal.BorderGlow(g, rc, lastPt, Dpi.P(80), 170, 1);
                 TextRenderer.DrawText(g, items[i], ItemFont, new Rectangle(Dpi.P(10), rc.Y, Width - Dpi.P(20), rowH), Color.White,
@@ -1092,29 +1096,25 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
             Reveal.Refresh();
         }
 
-[DllImport("dwmapi.dll")] static extern int DwmFlush();
-    void DragWindow()   // one move per screen refresh: keeps acrylic without moves piling up
-    {
-        var from = Cursor.Position; var origin = Location;
-        Capture = true;
-        while ((MouseButtons & MouseButtons.Left) != 0 && !IsDisposed)
+        void DragWindow()
         {
+            // Let the system move the window. WM_ENTERSIZEMOVE / WM_EXITSIZEMOVE
+            // switch the backdrop without a nested DoEvents loop on the UI thread.
             var p = Cursor.Position;
-            var to = new Point(origin.X + p.X - from.X, origin.Y + p.Y - from.Y);
-            if (to != Location) Location = to;
-            DwmFlush();
-            Application.DoEvents();
+            ReleaseCapture();
+            SendMessage(Handle, WM_NCLBUTTONDOWN, (IntPtr)HTCAPTION,
+                (IntPtr)((p.X & 0xffff) | (p.Y << 16)));
         }
-        Capture = false;
-    }
 
         void SlideTick(object s, EventArgs e)
         {
             slideStep++;
             double t = Math.Min(1.0, slideStep / 12.0);
             double ease = 1 - Math.Pow(1 - t, 3);                  // ease-out
-            slidePage.Left = (int)Math.Round(Dpi.P(36) * (1 - ease));
-            if (t >= 1.0) { slidePage.Left = 0; slide.Stop(); }
+            int x = (int)Math.Round(Dpi.P(36) * (1 - ease));
+            if (x == 0) slide.Stop();
+            if (x == slidePage.Left) return;
+            slidePage.Left = x;
             Reveal.Refresh();
         }
 
@@ -1138,7 +1138,16 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
 
         protected override void WndProc(ref Message m)
         {
-            // acrylic makes dragging laggy on Windows 10: use the lighter blur while the window is moving
+            if (m.Msg == WM_ENTERSIZEMOVE)
+            {
+                Reveal.Clear();
+                Blur.Set(Handle, Blur.BlurBehind, Color.Black, 0xCC);
+            }
+            else if (m.Msg == WM_EXITSIZEMOVE)
+            {
+                Blur.Set(Handle, Blur.Acrylic, Color.Black, 0xCC);
+                Reveal.Refresh();
+            }
             base.WndProc(ref m);
         }
 
