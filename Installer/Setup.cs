@@ -127,81 +127,6 @@ namespace ScreenRecSetup
         }
     }
 
-    // ============ Windows 10 "Reveal" light: glow that follows the cursor ============
-    static class Reveal
-    {
-        static readonly List<Control> items = new List<Control>();
-        static Point last = new Point(-9999, -9999);
-        public static int Radius { get { return Dpi.P(120); } }
-
-        public static void Register(Control c) { items.Add(c); }
-
-        public static bool Active(Control c)
-        {
-            var f = c.FindForm();
-            return f != null && f.Visible && f.Bounds.Contains(Control.MousePosition);
-        }
-
-        public static void OnMove()
-        {
-            var p = Control.MousePosition;
-            if (p == last) return;
-            var prev = last; last = p;
-            foreach (var c in items)
-            {
-                if (!c.Visible || !c.IsHandleCreated) continue;
-                var r = c.RectangleToScreen(c.ClientRectangle);
-                r.Inflate(Radius, Radius);
-                if (r.Contains(p) || r.Contains(prev)) c.Invalidate();
-            }
-        }
-
-        public static void Clear()
-        {
-            foreach (var c in items)
-                if (c.Visible && c.IsHandleCreated) c.Invalidate();
-        }
-
-        public static void FillGlow(Graphics g, Point p, int radius, int alpha)
-        {
-            using (var gp = new GraphicsPath())
-            {
-                gp.AddEllipse(p.X - radius, p.Y - radius, radius * 2, radius * 2);
-                using (var br = new PathGradientBrush(gp))
-                {
-                    br.CenterPoint = p;
-                    br.CenterColor = Color.FromArgb(alpha, 255, 255, 255);
-                    br.SurroundColors = new[] { Color.FromArgb(0, 255, 255, 255) };
-                    g.FillPath(br, gp);
-                }
-            }
-        }
-
-        public static void BorderGlow(Graphics g, Rectangle r, Point p, int radius, int alpha, int thickness)
-        {
-            int dx = Math.Max(Math.Max(r.Left - p.X, 0), p.X - r.Right);
-            int dy = Math.Max(Math.Max(r.Top - p.Y, 0), p.Y - r.Bottom);
-            if (dx * dx + dy * dy > radius * radius) return;
-            using (var ring = new Region(r))
-            {
-                ring.Exclude(Rectangle.Inflate(r, -thickness, -thickness));
-                g.Clip = ring;
-                FillGlow(g, p, radius, alpha);
-                g.ResetClip();
-            }
-        }
-    }
-
-    sealed class RevealFilter : IMessageFilter
-    {
-        public bool PreFilterMessage(ref Message m)
-        {
-            if (m.Msg == 0x0200) Reveal.OnMove();          // WM_MOUSEMOVE
-            else if (m.Msg == 0x02A3) Reveal.Clear();      // WM_MOUSELEAVE
-            return false;
-        }
-    }
-
     // ================================ Controls ================================
     sealed class Page : Panel
     {
@@ -222,7 +147,7 @@ namespace ScreenRecSetup
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             TabStop = false;
-            Reveal.Register(this);
+            Reveal.Register(this, Dpi.P(90));
         }
 
         protected override void OnTextChanged(EventArgs e) { Invalidate(); base.OnTextChanged(e); }
@@ -244,11 +169,11 @@ namespace ScreenRecSetup
                 back = HoverColor.Value;
             Theme.FillBg(g, ClientRectangle, back);
 
-            if (on && Glow && Reveal.Active(this))
+            if (on && Glow && Reveal.Center(this) is Point p)
             {
-                var p = PointToClient(MousePosition);
-                if (hot && !pressed) Reveal.FillGlow(g, p, Dpi.P(90), 38);
-                if (hot) Reveal.BorderGlow(g, ClientRectangle, p, Dpi.P(90), 170, 1);
+                bool inside = ClientRectangle.Contains(p);
+                if (inside && !pressed) Reveal.FillGlow(g, p, Dpi.P(90), 38);
+                Reveal.BorderGlow(g, ClientRectangle, p, Dpi.P(90), inside ? 170 : 105, 1);
             }
 
             TextRenderer.DrawText(g, Text, Font, ClientRectangle,
@@ -277,7 +202,7 @@ namespace ScreenRecSetup
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             Cursor = Cursors.Hand;
             TabStop = false;
-            Reveal.Register(this);
+            Reveal.Register(this, Dpi.P(40));
         }
 
         protected override void OnMouseEnter(EventArgs e) { hot = true; Invalidate(); base.OnMouseEnter(e); }
@@ -293,8 +218,8 @@ namespace ScreenRecSetup
             if (on)
                 TextRenderer.DrawText(g, "\uE73E", TickFont, ClientRectangle, Color.White,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
-            if (hot && Reveal.Active(this))
-                Reveal.FillGlow(g, PointToClient(MousePosition), Dpi.P(40), 45);
+            if (hot && Reveal.Center(this) is Point p && ClientRectangle.Contains(p))
+                Reveal.FillGlow(g, p, Dpi.P(40), 45);
         }
     }
 
@@ -358,7 +283,7 @@ namespace ScreenRecSetup
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             Cursor = Cursors.Hand;
             TabStop = false;
-            Reveal.Register(this);
+            Reveal.Register(this, Dpi.P(70));
         }
 
         protected override void OnTextChanged(EventArgs e) { Invalidate(); base.OnTextChanged(e); }
@@ -412,8 +337,8 @@ namespace ScreenRecSetup
             TextRenderer.DrawText(g, "\uE70D", ChevFont, right, Color.White,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
 
-            if (hot && pop == null && Reveal.Active(this))
-                Reveal.BorderGlow(g, ClientRectangle, PointToClient(MousePosition), Dpi.P(70), 90, 1);
+            if (pop == null && Reveal.Center(this) is Point p)
+                Reveal.BorderGlow(g, ClientRectangle, p, Dpi.P(70), 90, 1);
         }
     }
 
@@ -675,6 +600,8 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
                 if (bar.Shown >= 99.5f) { waitBar.Stop(); working = false; ShowPage(afterBar); }
             };
 
+            Activated += (_, _) => Reveal.Refresh();
+            Deactivate += (_, _) => Reveal.Clear();
             ShowPage(pFirst);
         }
 
@@ -1162,7 +1089,7 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
             btnMin.BringToFront(); btnClose.BringToFront();
             slidePage = p; slideStep = 0;
             slide.Start();
-            Reveal.Clear();
+            Reveal.Refresh();
         }
 
 [DllImport("dwmapi.dll")] static extern int DwmFlush();
@@ -1188,6 +1115,7 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
             double ease = 1 - Math.Pow(1 - t, 3);                  // ease-out
             slidePage.Left = (int)Math.Round(Dpi.P(36) * (1 - ease));
             if (t >= 1.0) { slidePage.Left = 0; slide.Stop(); }
+            Reveal.Refresh();
         }
 
         // ---------------------------- window chrome ----------------------------

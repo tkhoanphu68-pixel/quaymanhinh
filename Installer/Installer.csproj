@@ -20,6 +20,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="..\Reveal.cs" Link="Reveal.cs" />
     <Reference Include="System.IO.Compression" />
     <EmbeddedResource Include="app.ico" LogicalName="app.ico" />
     <EmbeddedResource Include="logo.png" LogicalName="logo.png" />

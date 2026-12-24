@@ -1,8 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using ScreenRecorderLib;
-using GPath = System.Drawing.Drawing2D.GraphicsPath;
-using PGBrush = System.Drawing.Drawing2D.PathGradientBrush;
 
 static class Program
 {
@@ -110,85 +108,6 @@ static class Theme
     public static readonly Color SubText = Color.FromArgb(175, 175, 175);
 }
 
-// ============ Windows 10 "Reveal" light effect (glow follows the cursor) ============
-static class Reveal
-{
-    public const int Radius = 140;
-    static readonly List<Control> items = new();
-    static Point last = new(-9999, -9999);
-    static int tick;
-
-    public static void Register(Control c) => items.Add(c);
-
-    // true when the mouse pointer is over our window
-    public static bool Active(Control c)
-    {
-        var f = c.FindForm();
-        return f != null && f.Visible && f.Bounds.Contains(Control.MousePosition);
-    }
-
-    // Called on every mouse move: repaint only the controls near the pointer
-    public static void OnMove()
-    {
-        var p = Control.MousePosition;
-        if (p == last || Environment.TickCount - tick < 15) return;
-        tick = Environment.TickCount;
-        var prev = last; last = p;
-        foreach (var c in items)
-        {
-            if (!c.Visible || !c.IsHandleCreated) continue;
-            var r = c.RectangleToScreen(c.ClientRectangle);
-            r.Inflate(Radius, Radius);
-            if (r.Contains(p) || r.Contains(prev)) c.Invalidate();
-        }
-    }
-
-    public static void Clear()
-    {
-        foreach (var c in items)
-            if (c.Visible && c.IsHandleCreated) c.Invalidate();
-    }
-
-    // Soft radial light (brightest under the cursor, fades to nothing)
-    public static void FillGlow(Graphics g, Point p, int radius, int alpha)
-    {
-        using var gp = new GPath();
-        gp.AddEllipse(p.X - radius, p.Y - radius, radius * 2, radius * 2);
-        using var br = new PGBrush(gp)
-        {
-            CenterPoint = p,
-            CenterColor = Color.FromArgb(alpha, 255, 255, 255),
-            SurroundColors = new[] { Color.FromArgb(0, 255, 255, 255) }
-        };
-        g.FillPath(br, gp);
-    }
-
-    // The same light, but only on the border of a rectangle
-    public static void BorderGlow(Graphics g, Rectangle r, Point p, int radius, int alpha, int thickness)
-    {
-        int dx = Math.Max(Math.Max(r.Left - p.X, 0), p.X - r.Right);
-        int dy = Math.Max(Math.Max(r.Top - p.Y, 0), p.Y - r.Bottom);
-        if (dx * dx + dy * dy > radius * radius) return;
-
-        using var ring = new Region(r);
-        ring.Exclude(Rectangle.Inflate(r, -thickness, -thickness));
-        g.Clip = ring;
-        FillGlow(g, p, radius, alpha);
-        g.ResetClip();
-    }
-}
-
-sealed class RevealFilter : IMessageFilter
-{
-    const int WM_MOUSEMOVE = 0x0200, WM_MOUSELEAVE = 0x02A3;
-    public bool PreFilterMessage(ref Message m)
-    {
-        if (m.Msg == WM_MOUSEMOVE) Reveal.OnMove();
-        else if (m.Msg == WM_MOUSELEAVE) Reveal.Clear();
-        return false;
-    }
-}
-
 // Double-buffered panel (no flicker)
 sealed class Surface : Panel
 {
@@ -251,7 +170,8 @@ sealed class Tile : Control
     static readonly Font SubFont   = new("Segoe UI", 10f);
 
     string glyph = "", title = "", subtitle = "";
-    bool hot, filled;
+    const int Radius = 140;
+    bool filled;
     double hover, press;   // animated 0..1
 
     public string Glyph    { get => glyph;    set { glyph = value;    Invalidate(); } }
@@ -264,6 +184,7 @@ sealed class Tile : Control
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                  ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         Cursor = Cursors.Hand;
+        Reveal.Register(this, Radius);
     }
 
     void AnimateHover(double to)
@@ -278,14 +199,14 @@ sealed class Tile : Control
         Anim.Run((this, "press"), ms, t => { press = from + (to - from) * t; Invalidate(); });
     }
 
-    protected override void OnMouseEnter(EventArgs e) { hot = true; AnimateHover(1); base.OnMouseEnter(e); }
-    protected override void OnMouseLeave(EventArgs e) { hot = false; AnimateHover(0); if (press > 0) AnimatePress(0, 200); base.OnMouseLeave(e); }
+    protected override void OnMouseEnter(EventArgs e) { AnimateHover(1); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { AnimateHover(0); if (press > 0) AnimatePress(0, 200); base.OnMouseLeave(e); }
     protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) AnimatePress(1, 110); base.OnMouseDown(e); }
     protected override void OnMouseUp(MouseEventArgs e) { if (press > 0) AnimatePress(0, 260); base.OnMouseUp(e); }
     protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
     protected override void OnVisibleChanged(EventArgs e)
     {
-        if (!Visible) { hot = false; AnimateHover(0); AnimatePress(0, 1); }
+        if (!Visible) { AnimateHover(0); AnimatePress(0, 1); }
         base.OnVisibleChanged(e);
     }
 
@@ -302,16 +223,18 @@ sealed class Tile : Control
         Theme.FillBg(g, ClientRectangle, Theme.Bg);
         Theme.FillBg(g, face, back);
 
-        if (on && Reveal.Active(this))
+        if (on && Reveal.Center(this) is Point p)
         {
-            var p = PointToClient(MousePosition);
-            if (hover > 0.02)
+            bool inside = ClientRectangle.Contains(p);
+            if (inside && hover > 0.02)
             {
-                g.SetClip(face);
-                Reveal.FillGlow(g, p, Reveal.Radius, Math.Max(1, (int)((filled ? 55 : 36) * hover)));
-                g.ResetClip();
+                var state = g.Save();
+                g.IntersectClip(face);
+                Reveal.FillGlow(g, p, Radius, Math.Max(1, (int)((filled ? 55 : 36) * hover)));
+                g.Restore(state);
             }
-            if (hot) Reveal.BorderGlow(g, face, p, Reveal.Radius, filled ? 170 : 200, hot ? 2 : 1);
+            int alpha = inside ? (filled ? 170 : 200) : 125;
+            Reveal.BorderGlow(g, face, p, Radius, alpha, inside ? 2 : 1);
         }
 
         Color iconCol  = !on ? Color.FromArgb(90, 90, 90) : (filled ? Color.White : Theme.Accent);
@@ -331,6 +254,7 @@ sealed class Tile : Control
 // ============ Flat button with Reveal light (also used for caption buttons) ============
 sealed class RevealButton : Control
 {
+    const int Radius = 90;
     bool hot, pressed;
     public Color BaseColor = Theme.Bg;
     public Color? HoverColor;   // solid hover colour (red for the Close button)
@@ -342,6 +266,7 @@ sealed class RevealButton : Control
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                  ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         TabStop = false;
+        Reveal.Register(this, Radius);
     }
 
     protected override void OnTextChanged(EventArgs e) { Invalidate(); base.OnTextChanged(e); }
@@ -368,11 +293,12 @@ sealed class RevealButton : Control
             g.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
         }
 
-        if (on && Reveal.Active(this) && !(hot && HoverColor.HasValue))
+        if (on && Reveal.Center(this) is Point p)
         {
-            var p = PointToClient(MousePosition);
-            if (hot && !pressed) Reveal.FillGlow(g, p, 90, 40);
-            if (hot) Reveal.BorderGlow(g, ClientRectangle, p, 90, 180, 1);
+            bool inside = ClientRectangle.Contains(p);
+            if (inside && !pressed && !HoverColor.HasValue) Reveal.FillGlow(g, p, Radius, 40);
+            if (!inside || !HoverColor.HasValue)
+                Reveal.BorderGlow(g, ClientRectangle, p, Radius, inside ? 180 : 105, 1);
         }
 
         TextRenderer.DrawText(g, Text, Font, ClientRectangle,
@@ -708,6 +634,7 @@ sealed class ComboItems
 sealed class RevealCombo : Control
 {
     static readonly Font ChevronFont = new("Segoe MDL2 Assets", 8f);
+    const int Radius = 90;
     readonly ComboItems items;
     int sel = -1;
     bool hot, open;
@@ -719,6 +646,7 @@ sealed class RevealCombo : Control
 
     public RevealCombo()
     {
+        Reveal.Register(this, Radius);
         items = new ComboItems(this);
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                  ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
@@ -823,8 +751,11 @@ sealed class RevealCombo : Control
         using (var pen = new Pen(border, 2))
             g.DrawRectangle(pen, 1, 1, Width - 3, Height - 3);
 
-        if (Enabled && hot && !open && Reveal.Active(this))
-            Reveal.BorderGlow(g, ClientRectangle, PointToClient(MousePosition), 90, 110, 2);
+        if (Enabled && !open && Reveal.Center(this) is Point p)
+        {
+            bool inside = ClientRectangle.Contains(p);
+            Reveal.BorderGlow(g, ClientRectangle, p, Radius, inside ? 110 : 85, inside ? 2 : 1);
+        }
 
         const TextFormatFlags L = TextFormatFlags.NoPadding | TextFormatFlags.Left |
             TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis;
@@ -1164,10 +1095,9 @@ sealed class MainForm : Form
         BuildTitleBar();
         ShowPage(home);
 
-        foreach (var c in new Control[] { tRec, tSource, tVideos, tSettings, btnMin, btnClose, btnBrowse, btnRegion, btnRefresh,
-                                         cbSource, cbWindow, cbAudio, cbRes, cbFps, cbCodec, btnCustom })
-            Reveal.Register(c);
         Application.AddMessageFilter(revealFilter);
+        Activated += (_, _) => Reveal.Refresh();
+        Deactivate += (_, _) => Reveal.Clear();
 
         // ---- events ----
         tRec.Click += (_, _) => Toggle();
@@ -1300,7 +1230,6 @@ sealed class MainForm : Form
             Bounds = new Rectangle(20, 18, 44, 40)
         };
         back.Click += (_, _) => ShowPage(home);
-        Reveal.Register(back);
 
         p.Controls.Add(back);
         p.Controls.Add(new Label
@@ -1425,7 +1354,6 @@ sealed class MainForm : Form
         btnCheck.Click += async (_, _) => await CheckUpdate();
         btnUpdate.Click += async (_, _) => await InstallUpdate();
         tglAuto.CheckedChanged += (_, _) => SaveSettings();
-        Reveal.Register(btnCheck); Reveal.Register(btnUpdate);
         updTimer.Tick += async (_, _) => await CheckUpdate();
 
         ShowSettingsTab(0);
@@ -1491,7 +1419,7 @@ sealed class MainForm : Form
         tabUpd.Active = i == 2;
         tabRec.Active = i == 0;
         tabPers.Active = i == 1;
-        Reveal.Clear();
+        Reveal.Refresh();
     }
 
     void SetAccent(Color c)
@@ -1537,7 +1465,7 @@ sealed class MainForm : Form
         currentPage = target;
         foreach (var p in new[] { home, pageSource, pageSettings })
             p.Visible = p == target;
-        Reveal.Clear();
+        Reveal.Refresh();
     }
 
     // Staggered entrance: the items of a page arrive one after another
@@ -1545,8 +1473,11 @@ sealed class MainForm : Form
     {
         if (!homePos.ContainsKey(container)) homePos[container] = container.Location;
         var h = homePos[container];
-        Anim.Run((container, "move"), 200, t => container.Location =
-            new Point(h.X + (int)Math.Round((1 - t) * dx / 2), h.Y + (int)Math.Round((1 - t) * dy / 2)));
+        Anim.Run((container, "move"), 200, t =>
+        {
+            container.Location = new Point(h.X + (int)Math.Round((1 - t) * dx / 2), h.Y + (int)Math.Round((1 - t) * dy / 2));
+            Reveal.Refresh();
+        });
     }
 
     static void Collect(Control parent, List<Control> into)
