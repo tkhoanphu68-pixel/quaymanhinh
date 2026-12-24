@@ -18,7 +18,7 @@ namespace ScreenRecSetup
     static class Program
     {
         public const string AppName = "ScreenRec";
-        public const string Ver = "Beta 1.64";
+        public const string Ver = "2.0.0 Re";
         public const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\ScreenRec";
 
         [STAThread]
@@ -511,7 +511,7 @@ namespace ScreenRecSetup
     sealed class TermsForm : Form
     {
         const string TermsText =
-@"ScreenRec - Terms and License (Beta 1.64)
+@"ScreenRec - Terms and License (2.0.0 Re)
 
 1. License
 ScreenRec is provided free of charge. You may install and use it on your own computers for personal or commercial purposes, and share the unmodified installer with others.
@@ -919,7 +919,9 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
             // the uninstaller is this same exe
             string uninstaller = Path.Combine(dir, "Uninstall.exe");
             if (!string.Equals(Path.GetFullPath(Application.ExecutablePath), Path.GetFullPath(uninstaller), StringComparison.OrdinalIgnoreCase))
-                CopyStub(Application.ExecutablePath, uninstaller);
+            {
+                if (!File.Exists(uninstaller)) CopyStub(Application.ExecutablePath, uninstaller);
+            }
             Report(94);
 
             CreateShortcut(Path.Combine(dir, "ScreenRec.exe"), dir);
@@ -930,8 +932,8 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
             using (var k = Registry.CurrentUser.CreateSubKey(Program.UninstallKey))
             {
                 k.SetValue("DisplayName", "ScreenRec");
-                k.SetValue("DisplayVersion", "1.64");
-                k.SetValue("Publisher", "ScreenRec");
+                k.SetValue("DisplayVersion", "2.0.0");
+                k.SetValue("Publisher", "FluxCM");
                 k.SetValue("InstallLocation", dir);
                 k.SetValue("DisplayIcon", Path.Combine(dir, "ScreenRec.exe"));
                 k.SetValue("UninstallString", "\"" + uninstaller + "\" /uninstall");
@@ -1038,15 +1040,21 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
             {
                 using (var fs = new FileStream(Application.ExecutablePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
                 {
-                    if (fs.Length < 16) return false;
-                    fs.Seek(-16, SeekOrigin.End);
-                    var br = new BinaryReader(fs);
-                    long len = br.ReadInt64();
-                    long magic = br.ReadInt64();
-                    if (magic != Magic || len <= 0 || len > fs.Length - 16 || len > int.MaxValue) return false;
-                    zipLen = len;
-                    zipStart = fs.Length - 16 - len;
-                    return true;
+                    // search the tail: a digital signature may follow the payload footer
+                    var tail = new byte[(int)Math.Min(65536, fs.Length)];
+                    fs.Seek(-tail.Length, SeekOrigin.End);
+                    int got = 0, n;
+                    while (got < tail.Length && (n = fs.Read(tail, got, tail.Length - got)) > 0) got += n;
+                    for (int i = got - 8; i >= 8; i--)
+                    {
+                        if (BitConverter.ToInt64(tail, i) != Magic) continue;
+                        long len = BitConverter.ToInt64(tail, i - 8);
+                        long footer = fs.Length - got + i - 8;
+                        if (len <= 0 || len > footer || len > int.MaxValue) continue;
+                        zipLen = len; zipStart = footer - len;
+                        return true;
+                    }
+                    return false;
                 }
             }
             catch { return false; }
