@@ -7,6 +7,19 @@ internal static class TilePulse
 {
     const int Side = 96;
     static readonly Bitmap[] cache = new Bitmap[MotionMath.PulseFrames];
+    static readonly byte[] radial = BuildRadialMap();
+
+    static byte[] BuildRadialMap()
+    {
+        var map = new byte[Side * Side];
+        for (int y = 0; y < Side; y++)
+        for (int x = 0; x < Side; x++)
+        {
+            double dx = (x + .5 - Side / 2.0) / (Side / 2.0), dy = (y + .5 - Side / 2.0) / (Side / 2.0);
+            map[y * Side + x] = (byte)Math.Min(255, (int)Math.Round(Math.Sqrt(dx * dx + dy * dy) * 255));
+        }
+        return map;
+    }
 
     public static Rectangle Bounds(Point center, int height, int frame)
     {
@@ -32,9 +45,7 @@ internal static class TilePulse
             {
                 for (int x = 0; x < Side; x++)
                 {
-                    double dx = (x + .5 - Side / 2.0) / (Side / 2.0), dy = (y + .5 - Side / 2.0) / (Side / 2.0);
-                    int i = Math.Min(255, (int)Math.Round(Math.Sqrt(dx * dx + dy * dy) * 255));
-                    int a = lut[i];
+                    int a = lut[radial[y * Side + x]];
                     row[x * 4] = (byte)(245 * a / 255);
                     row[x * 4 + 1] = (byte)(248 * a / 255);
                     row[x * 4 + 2] = (byte)(242 * a / 255);
@@ -108,6 +119,21 @@ internal static class TilePulse
     }
 }
 
+// Complete the real control paint before removing the compositor surface.
+// No blank frame between the final animation frame and the live UI.
+internal static class MotionHandoff
+{
+    [DllImport("user32.dll")]
+    static extern bool RedrawWindow(IntPtr hwnd, IntPtr rect, IntPtr rgn, uint flags);
+    public static void PaintNow(Control c)
+    {
+        if (c == null || c.IsDisposed || !c.Visible || !c.IsHandleCreated) return;
+        const uint RDW_INVALIDATE = 1, RDW_NOERASE = 0x20, RDW_ALLCHILDREN = 0x80, RDW_UPDATENOW = 0x100;
+        if (!RedrawWindow(c.Handle, IntPtr.Zero, IntPtr.Zero,
+            RDW_INVALIDATE | RDW_NOERASE | RDW_ALLCHILDREN | RDW_UPDATENOW)) c.Refresh();
+    }
+}
+
 // An entire page is cached once. No per-frame repositioning of HWNDs or
 // recapture, no resizing the form, no DWM/Acrylic state changes.
 internal sealed class PageTransition : Control
@@ -116,7 +142,7 @@ internal sealed class PageTransition : Control
     double progress;
     readonly ImageAttributes opacity = new();
     readonly MotionLayer layer = new();
-    bool finishPending;
+    bool finishPending, handingOff;
     public event Action Completed;
     public bool Running => incoming != null;
 
@@ -235,24 +261,63 @@ internal sealed class PageTransition : Control
     {
         Stop();
         outgoing = oldPage; incoming = newPage;
-        finishPending = false;
+        finishPending = handingOff = false;
         Bounds = bounds; progress = 0;
         Visible = true;
         BringToFront();
+        if (Program.SmokeTest) return; // raster-only test, no live compositor needed
+        // First frame is actually presented before the caller hides old HWNDs.
+        if (Theme.BlurOn && !PresentCurrentFrame())
+            throw new InvalidOperationException("Motion compositor unavailable.");
+        MotionHandoff.PaintNow(this);
         Anim.Run((this, "page"), MotionMath.PageMs, t =>
         {
-            if (t >= 1) { Stop(); Completed?.Invoke(); return; }
+            if (!Running || handingOff || t <= 0) return;
             progress = t;
-            if (Theme.BlurOn && t > 0) PresentLayer();
-            else Invalidate();
+            if (Theme.BlurOn)
+            {
+                if (!PresentCurrentFrame()) { RequestComplete(); return; }
+            }
+            else
+            {
+                Invalidate();
+                if (t >= 1) Update();
+            }
+            if (t >= 1) Complete();
         }, linear: true);
+    }
+
+    // Keep both surfaces alive while MainForm restores and paints the
+    // destination. Stop() is called only after the real page is ready.
+    public void BeginHandoff()
+    {
+        handingOff = true;
+        Anim.Cancel((this, "page"));
+    }
+
+    void Complete()
+    {
+        if (!Running || handingOff) return;
+        BeginHandoff();
+        if (Completed != null) Completed.Invoke();
+        else Stop();
+    }
+
+    void RequestComplete()
+    {
+        if (finishPending || handingOff) return;
+        finishPending = true;
+        BeginInvoke(new Action(() =>
+        {
+            if (Running && finishPending && !handingOff) Complete();
+        }));
     }
 
     public void Stop()
     {
         Anim.Cancel((this, "page"));
         layer.Hide();
-        finishPending = false;
+        finishPending = handingOff = false;
         if (!IsDisposed && Visible) Visible = false;
         outgoing?.Dispose(); outgoing = null;
         incoming?.Dispose(); incoming = null;
@@ -266,6 +331,12 @@ internal sealed class PageTransition : Control
         g.DrawImage(bitmap, dst, 0, 0, bitmap.Width, bitmap.Height, GraphicsUnit.Pixel, opacity);
     }
 
+    RectangleF Scaled(float scale)
+    {
+        float w = Width * scale, h = Height * scale;
+        return new RectangleF((Width - w) * .5f, (Height - h) * .46f, w, h);
+    }
+
     void PaintFrame(Graphics g)
     {
         Theme.FillBg(g, ClientRectangle, Theme.Bg);
@@ -273,32 +344,33 @@ internal sealed class PageTransition : Control
         var f = MotionMath.Page(progress);
         g.InterpolationMode = InterpolationMode.Bilinear;
         DrawFrame(g, outgoing, ClientRectangle, f.oldOpacity);
-        int w = (int)Math.Round(Width * f.scale), h = (int)Math.Round(Height * f.scale);
-        DrawFrame(g, incoming, new Rectangle((Width - w) / 2, (int)Math.Round((Height - h) * .46), w, h), f.opacity);
+        if (f.opacity >= .999f) g.DrawImage(incoming, Scaled(f.scale));
+        else DrawFrame(g, incoming, Rectangle.Round(Scaled(f.scale)), f.opacity);
+    }
+
+    bool PresentCurrentFrame()
+    {
+        if (!Running || !Visible || handingOff) return false;
+        var f = MotionMath.Page(progress);
+        // For most of the animation only one bitmap is needed. The OS
+        // applies opacity to the entire premultiplied window in one operation.
+        if (outgoing == null || f.oldOpacity <= 0)
+            return layer.Present(FindForm(), PointToScreen(Point.Empty), Size,
+                g => g.DrawImage(incoming, Scaled(f.scale)),
+                (byte)Math.Clamp((int)Math.Round(f.opacity * 255), 0, 255));
+        if (f.opacity <= 0)
+            return layer.Present(FindForm(), PointToScreen(Point.Empty), Size,
+                g => g.DrawImageUnscaled(outgoing, 0, 0));
+        return layer.Present(FindForm(), PointToScreen(Point.Empty), Size, PaintFrame);
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         if (!Theme.BlurOn) { PaintFrame(e.Graphics); return; }
-        // Only the live material stays in the main HWND. Real alpha blending
-        // of the moving foreground is done by UpdateLayeredWindow.
         Theme.FillBg(e.Graphics, ClientRectangle, Theme.Bg);
-        if (!layer.Shown) PresentLayer();
-    }
-
-    void PresentLayer()
-    {
-        if (!Running || finishPending || !Visible) return;
-        if (!layer.Present(FindForm(), PointToScreen(Point.Empty), Size, PaintFrame))
-        {
-            finishPending = true;
-            BeginInvoke(new Action(() =>
-            {
-                if (!Running || !finishPending) return;
-                Stop();
-                Completed?.Invoke();
-            }));
-        }
+        // Timer owns presentation, WM_PAINT only clears the native background.
+        if (!Program.SmokeTest && Running && !layer.Shown && !handingOff && !finishPending && !PresentCurrentFrame())
+            RequestComplete();
     }
 
     internal void VerifyMidFrame(Bitmap target)

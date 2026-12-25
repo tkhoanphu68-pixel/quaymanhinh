@@ -12,6 +12,7 @@ internal sealed class MotionLayer : NativeWindow, IDisposable
     const uint ULW_ALPHA = 2;
     IntPtr dc, dib, oldObject;
     Bitmap pixels;
+    Graphics canvas;
     Size size;
     IntPtr ownerHandle;
     bool failed;
@@ -53,10 +54,11 @@ internal sealed class MotionLayer : NativeWindow, IDisposable
         oldObject = SelectObject(dc, dib);
         if (oldObject == IntPtr.Zero || oldObject == new IntPtr(-1)) throw new InvalidOperationException("Cannot select motion DIB.");
         pixels = new Bitmap(requested.Width, requested.Height, requested.Width * 4, PixelFormat.Format32bppPArgb, bits);
+        canvas = Graphics.FromImage(pixels);
         size = requested;
     }
 
-    public bool Present(Form owner, Point screen, Size requested, Action<Graphics> draw)
+    public bool Present(Form owner, Point screen, Size requested, Action<Graphics> draw, byte windowAlpha = 255)
     {
         if (failed || owner == null || owner.IsDisposed || !owner.Visible || owner.WindowState == FormWindowState.Minimized ||
             requested.Width <= 0 || requested.Height <= 0) return false;
@@ -77,16 +79,20 @@ internal sealed class MotionLayer : NativeWindow, IDisposable
                 });
             }
             EnsureBuffer(requested);
-            using (var g = Graphics.FromImage(pixels))
-            {
-                g.Clear(Color.FromArgb(0, 0, 0, 0));
-                draw(g);
-                g.Flush(System.Drawing.Drawing2D.FlushIntention.Sync);
-            }
+            // Reuse the DIB and Graphics across frames. Native global alpha
+            // handles a single fading page without a per-pixel ColorMatrix.
+            canvas.ResetTransform();
+            canvas.ResetClip();
+            canvas.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
+            canvas.Clear(Color.FromArgb(0, 0, 0, 0));
+            canvas.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceOver;
+            canvas.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
+            draw(canvas);
+            canvas.Flush(System.Drawing.Drawing2D.FlushIntention.Sync);
             var dst = new XY(screen.X, screen.Y);
             var dimensions = new XY(requested.Width, requested.Height);
             var source = new XY(0, 0);
-            var blend = new Blend { ConstantAlpha = 255, AlphaFormat = 1 };
+            var blend = new Blend { ConstantAlpha = windowAlpha, AlphaFormat = 1 };
             if (!UpdateLayeredWindow(Handle, IntPtr.Zero, ref dst, ref dimensions, dc, ref source, 0, ref blend, ULW_ALPHA))
                 throw new InvalidOperationException("Motion layer presentation failed.");
             if (!Shown) { ShowWindow(Handle, 4 /* SW_SHOWNOACTIVATE */); Shown = true; }
@@ -117,6 +123,7 @@ internal sealed class MotionLayer : NativeWindow, IDisposable
 
     void ReleaseBuffer()
     {
+        canvas?.Dispose(); canvas = null;
         pixels?.Dispose(); pixels = null;
         if (dc != IntPtr.Zero && oldObject != IntPtr.Zero && oldObject != new IntPtr(-1)) SelectObject(dc, oldObject);
         if (dib != IntPtr.Zero) DeleteObject(dib);

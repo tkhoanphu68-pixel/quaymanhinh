@@ -20,12 +20,17 @@ internal sealed class FeatureUpdateService
     ReleaseAsset cachedThumbnail, cachedPage;
     Version cachedVersion;
     FeaturePackage cached;
+    DateTimeOffset cachedAt;
 
     public async Task<FeaturePackage> Load(UpdateInfo release, CancellationToken token)
     {
         if (!release.IsFeatureRelease) { Clear(); return null; }
+        // Manifest hashes identify exact content. Directly attached legacy assets
+        // may be replaced under the same name, so refresh those on a new check.
         if (cached != null && cachedVersion == release.Version &&
-            cachedPage == release.Page && cachedThumbnail == release.Thumbnail) return cached;
+            cachedPage == release.Page && cachedThumbnail == release.Thumbnail &&
+            ((!string.IsNullOrEmpty(release.Page.Digest) && !string.IsNullOrEmpty(release.Thumbnail.Digest)) ||
+             DateTimeOffset.UtcNow - cachedAt < TimeSpan.FromSeconds(45))) return cached;
         Clear();
         try
         {
@@ -41,6 +46,7 @@ internal sealed class FeatureUpdateService
             cachedPage = release.Page;
             cachedThumbnail = release.Thumbnail;
             cachedVersion = release.Version;
+            cachedAt = DateTimeOffset.UtcNow;
             return cached;
         }
         catch (Exception) when (!token.IsCancellationRequested) { return null; }

@@ -1,6 +1,6 @@
 # Featured releases — ScreenRec 3.0 series
 
-Normal releases need only `ScreenRec-Setup.exe`, exactly as before. ScreenRec checks the latest stable release of `tkhoanphu68-pixel/quaymanhinh`. The featured card is **hidden** for the currently installed version, normal patches, missing files, invalid XML or an invalid thumbnail. Nothing extra is downloaded when the pair is absent.
+The build publishes `ScreenRec-Setup.exe` and a generated `update.json` manifest for every release. Older releases without `update.json` remain supported. ScreenRec checks the latest stable release of `tkhoanphu68-pixel/quaymanhinh`. The featured card is **hidden** for the currently installed version, normal patches, missing files, invalid XML or an invalid thumbnail. If the pair is absent, only small metadata or asset-existence headers are fetched; no thumbnail or XML body is downloaded.
 
 ## Promote a future release
 
@@ -33,9 +33,17 @@ Copy `docs/page.example.xml` and change the version and text:
 - `secondary`: optional; action `details` opens that release on GitHub; or use `action="dismiss" label="Not now"` to collapse the feature card for this version until the app is restarted. The standard install button remains available. Label max 23 characters.
 - No external URL, custom executable, HTML, JavaScript, arbitrary command, nested markup or XML DTD is supported. Unknown fields are rejected.
 
-The card uses the app's existing accent and a cropped right-side thumbnail. The XML does not modify arbitrary UI or executable behavior. The helper service runs asynchronously only when a newer release has both asset names; it is not an installed Windows service. It caches the current successfully fetched pair in memory. If a file is invalid or unavailable the normal update interface remains available; releases advertising both assets are opt-in even when automatic routine updates are on.
+The card uses a navy surface, a larger cropped right-side thumbnail and the app’s existing accent on its action button. Update status and actions sit below it. The XML does not modify arbitrary UI or executable behavior. The helper service runs asynchronously only when a newer release has both asset names; it is not an installed Windows service. It caches the current successfully fetched pair in memory. If a file is invalid or unavailable the normal update interface remains available; releases advertising both assets are opt-in even when automatic routine updates are on.
 
-The app normally checks on launch, on the Check for updates button and every 30 minutes while running. A newly attached pair is detected on the next successful check. Installation still waits until recording and finalization are idle. The optional assets are size-limited; where GitHub publishes asset SHA-256 digests, downloads are checked against them.
+The app normally checks on launch, on the Check for updates button and every 30 minutes while running. A newly attached pair is detected on the next successful network check, including after publication. Results are cached for 45 seconds; repeated clicks within that window reuse the last successful check. GitHub throttling respects retry headers instead of repeatedly requesting the same URL. Installation still waits until recording and finalization are idle. The optional assets are size-limited; when the generated release manifest includes SHA-256 digests, downloaded assets are checked against them. Older assets and manually attached files may not have checksums.
+
+## How the update check works
+
+The workflow creates `update.json` after packaging/signing, using the exact release tag, asset names, sizes, and SHA-256 digests. The client first requests:
+
+`https://github.com/tkhoanphu68-pixel/quaymanhinh/releases/latest/download/update.json`
+
+If the manifest is absent, it follows GitHub's public `/releases/latest` redirect to the release tag and checks the exact asset names. This also lets manually attached feature assets be discovered. No `api.github.com` calls, tokens, or API quota usage are needed on the client. GitHub may still temporarily restrict ordinary downloads; the client reports the reason and waits before retrying.
 
 ## Verify
 

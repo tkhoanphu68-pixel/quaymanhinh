@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <featureUpdate schemaVersion="1">
-  <title>A cleaner ScreenRec is ready</title>
-  <description>Fixes the stuck tile overlay after switching pages and gives the update icon a cleaner look.</description>
+  <title>A faster, cleaner ScreenRec</title>
+  <description>Faster interface motion, a more spacious update page and reliable release checks without the REST API.</description>
   <primary label="Download and install" action="install" />
   <secondary label="Release notes" action="details" />
 </featureUpdate>

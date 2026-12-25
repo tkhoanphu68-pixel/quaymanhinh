@@ -171,11 +171,21 @@ static class Anim
 
     static readonly List<Job> jobs = new();
     static System.Windows.Forms.Timer timer;
+    static bool highResolution;
+    [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint period);
+    [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint period);
+
+    static void StopIfIdle()
+    {
+        if (jobs.Count != 0) return;
+        timer?.Stop();
+        if (highResolution) { timeEndPeriod(1); highResolution = false; }
+    }
 
     public static void Cancel(object key)
     {
         jobs.RemoveAll(j => j.Key.Equals(key));
-        if (jobs.Count == 0) timer?.Stop();
+        StopIfIdle();
     }
 
     // step receives 0..1 (decelerate curve). A new job with the same key replaces the old one.
@@ -189,7 +199,11 @@ static class Anim
             timer = new System.Windows.Forms.Timer { Interval = 15 };
             timer.Tick += (_, _) => Tick();
         }
-        timer.Start();
+        if (!timer.Enabled)
+        {
+            highResolution = timeBeginPeriod(1) == 0;
+            timer.Start();
+        }
     }
 
     static void Tick()
@@ -197,12 +211,12 @@ static class Anim
         foreach (var j in jobs.ToArray())
         {
             if (!jobs.Contains(j)) continue;
-            double t = (j.Watch.ElapsedMilliseconds - j.Delay) / (double)j.Duration;
+            double t = (j.Watch.Elapsed.TotalMilliseconds - j.Delay) / (double)j.Duration;
             if (t < 0) continue;
             if (t >= 1) { jobs.Remove(j); j.Step(1); }
             else j.Step(j.Linear ? t : 1 - Math.Pow(1 - t, 4));
         }
-        if (jobs.Count == 0) timer.Stop();
+        StopIfIdle();
     }
 }
 
@@ -222,7 +236,7 @@ sealed class Tile : Control
     int pulseFrame = -1;
     Bitmap contentCache;
     MotionLayer motionLayer;
-    bool layerFailed, motionQueued;
+    bool layerFailed, motionQueued, restoringLayer;
     (string glyph, string title, string sub, Size size, Color icon, Color label, Color subtitle) contentKey;
 
     public string Glyph    { get => glyph;    set { glyph = value;    Invalidate(); } }
@@ -245,7 +259,7 @@ sealed class Tile : Control
             int alpha = filled ? 55 : 36;
             int previous = (int)Math.Round(hover * alpha);
             hover = t;
-            if ((int)Math.Round(hover * alpha) != previous) Invalidate();
+            if ((int)Math.Round(hover * alpha) != previous) InvalidateMotion();
         });
     }
 
@@ -264,8 +278,7 @@ sealed class Tile : Control
             double next = from + (to - from) * t;
             if (Math.Abs(next - press) < .015 && t < 1) return;
             press = next;
-            Invalidate();
-            QueueMotionFrame();
+            InvalidateMotion();
         });
     }
 
@@ -277,8 +290,7 @@ sealed class Tile : Control
         var after = TilePulse.Bounds(pressPoint, Height, pulseFrame);
         var dirty = before.IsEmpty ? after : after.IsEmpty ? before : Rectangle.Union(before, after);
         dirty.Intersect(ClientRectangle);
-        if (!dirty.IsEmpty) Invalidate(dirty);
-        QueueMotionFrame();
+        InvalidateMotion(dirty);
     }
 
     void BeginPress(Point p)
@@ -288,8 +300,7 @@ sealed class Tile : Control
         pressStarted = Environment.TickCount64;
         Anim.Cancel((this, "release"));
         press = Math.Max(press, .20); // even a fast click has a visible initial response
-        Invalidate();
-        QueueMotionFrame();
+        InvalidateMotion();
         AnimatePress(1, MotionMath.PressMs);
         Anim.Run((this, "pulse"), MotionMath.PulseMs, t =>
         {
@@ -309,22 +320,22 @@ sealed class Tile : Control
         }, delayMs: wait, linear: true);
     }
 
-    void ResetPress()
+    void ResetPress(bool restore = true)
     {
         Anim.Cancel((this, "release"));
         Anim.Cancel((this, "press"));
         Anim.Cancel((this, "pulse"));
         press = 0;
         pulseFrame = -1;
-        motionLayer?.Hide();
+        if (restore) RestoreLiveLayer(); else motionLayer?.Hide();
     }
 
-    internal void CancelMotion()
+    internal void CancelMotion(bool restore = true)
     {
         // Moving an idle window must not invalidate all four tiles.
         if (press <= 0 && pulseFrame < 0 && motionLayer?.Shown != true) return;
-        ResetPress();
-        Invalidate();
+        ResetPress(restore);
+        if (restore) Invalidate();
     }
 
     protected override void OnMouseEnter(EventArgs e) { StartHover(); base.OnMouseEnter(e); }
@@ -338,7 +349,7 @@ sealed class Tile : Control
         if (!Visible)
         {
             EndHover();
-            ResetPress();
+            ResetPress(false);
         }
         base.OnVisibleChanged(e);
     }
@@ -367,54 +378,70 @@ sealed class Tile : Control
 
     bool MotionActive => Enabled && (pulseFrame >= 0 || press > .015);
 
+    void InvalidateMotion(Rectangle? dirty = null)
+    {
+        if (!Theme.BlurOn || motionLayer?.Shown != true || layerFailed)
+        {
+            if (dirty.HasValue) { if (!dirty.Value.IsEmpty) Invalidate(dirty.Value); }
+            else Invalidate();
+        }
+        QueueMotionFrame();
+    }
+
+    void RestoreLiveLayer()
+    {
+        if (motionLayer?.Shown != true) return;
+        if (Visible && IsHandleCreated && !IsDisposed)
+        {
+            restoringLayer = true;
+            try { MotionHandoff.PaintNow(this); }
+            finally { restoringLayer = false; }
+        }
+        motionLayer.Hide();
+    }
+
     void QueueMotionFrame()
     {
-        if (!Theme.BlurOn || Theme.SnapshotMatte.HasValue || layerFailed ||
-            !Visible || !IsHandleCreated || IsDisposed || motionQueued) return;
-        // Front-layer updates do not depend on WM_PAINT delivering a visible
-        // region behind an owned window. Coalesce press/pulse ticks.
+        if (Theme.SnapshotMatte.HasValue || (!Theme.BlurOn && motionLayer?.Shown != true) ||
+            (!MotionActive && motionLayer?.Shown != true) || layerFailed || !Visible || !IsHandleCreated || IsDisposed || motionQueued) return;
         motionQueued = true;
         BeginInvoke(new Action(() =>
         {
-            motionQueued = false;
-            if (IsDisposed || !Visible) return;
-            if (!MotionActive || !Theme.BlurOn)
+            try
             {
-                if (motionLayer?.Shown == true) { motionLayer.Hide(); Invalidate(); }
-                return;
+                if (IsDisposed || !Visible) return;
+                if (!MotionActive || !Theme.BlurOn)
+                {
+                    RestoreLiveLayer();
+                    return;
+                }
+                motionLayer ??= new MotionLayer();
+                bool alreadyShown = motionLayer.Shown;
+                if (motionLayer.Present(FindForm(), PointToScreen(Point.Empty), Size, g => PaintTile(g, true)))
+                {
+                    if (!alreadyShown) MotionHandoff.PaintNow(this);
+                }
+                else { layerFailed = true; Invalidate(); }
             }
-            motionLayer ??= new MotionLayer();
-            bool alreadyShown = motionLayer.Shown;
-            if (motionLayer.Present(FindForm(), PointToScreen(Point.Empty), Size, g => PaintTile(g, true)))
-            {
-                if (!alreadyShown) Invalidate();
-            }
-            else { layerFailed = true; Invalidate(); }
+            finally { motionQueued = false; }
         }));
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        if (Theme.BlurOn && !Theme.SnapshotMatte.HasValue)
+        if (restoringLayer) { PaintTile(e.Graphics, false); return; }
+        if (Theme.BlurOn && !Theme.SnapshotMatte.HasValue && MotionActive && !layerFailed && Visible)
         {
-            if (MotionActive && !layerFailed && Visible)
+            QueueMotionFrame();
+            if (motionLayer?.Shown == true)
             {
-                QueueMotionFrame();
-                if (motionLayer?.Shown == true)
-                {
-                    // Clear the native HWND; the compositor owns the moving
-                    // glyphs, pulse and border with real per-pixel alpha.
-                    Theme.FillBg(e.Graphics, ClientRectangle, filled ? Theme.Shade(Theme.Accent, .76) : Theme.Bg);
-                    return;
-                }
-                // Until the first layer is ready, keep the original tile.
-                PaintTile(e.Graphics, false);
+                Theme.FillBg(e.Graphics, ClientRectangle, filled ? Theme.Shade(Theme.Accent, .76) : Theme.Bg);
                 return;
             }
-
-            if (motionLayer?.Shown == true) { motionLayer.Hide(); Invalidate(); }
+            PaintTile(e.Graphics, false);
+            return;
         }
-
+        if (motionLayer?.Shown == true) QueueMotionFrame();
         PaintTile(e.Graphics, !(Theme.BlurOn && layerFailed && !Theme.SnapshotMatte.HasValue));
     }
 
@@ -488,7 +515,7 @@ sealed class Tile : Control
     {
         if (disposing)
         {
-            EndHover(); ResetPress();
+            EndHover(); ResetPress(false);
             motionLayer?.Dispose(); motionLayer = null;
             contentCache?.Dispose(); contentCache = null;
         }
@@ -1614,7 +1641,7 @@ sealed class MainForm : Form
         panelUpd.SetBounds(0, 112, W - 2, 336);
         panelAbout.SetBounds(0, 112, W - 2, 336);
         panelUpd.BackColor = panelAbout.BackColor = Theme.Bg;
-        featureCard.SetBounds(40, 6, 678, 152);
+        featureCard.SetBounds(40, 4, 678, 184);
         featureCard.Visible = false;
         statusUpdate.SetBounds(40, 12, 678, 78);
         btnCheck.SetBounds(40, 100, 180, 32);
@@ -1692,14 +1719,27 @@ sealed class MainForm : Form
     {
         featureShown = feature && featureCard.Content != null;
         featureCard.Visible = featureShown;
-        int statusY = featureShown ? 166 : 12;
-        statusUpdate.Top = statusY;
-        int actionsY = statusY + 82;
-        btnCheck.Top = btnUpdate.Top = btnReleaseHistory.Top = actionsY;
-        btnReleaseHistory.Left = featureShown || pending == null ? 232 : 424;
-        lblAutoTitle.Top = actionsY + (featureShown ? 39 : 57);
-        lblAutoHint.Top = lblAutoTitle.Top + 23;
-        tglAuto.Top = lblAutoTitle.Top + 4;
+        if (featureShown)
+        {
+            // The full-width feature card has more breathing room. Status
+            // and compact actions sit side-by-side below, not in four rows.
+            statusUpdate.SetBounds(40, 200, 470, 78);
+            btnCheck.SetBounds(530, 202, 188, 30);
+            btnReleaseHistory.SetBounds(530, 240, 188, 30);
+            lblAutoTitle.SetBounds(40, 293, 193, 25);
+            lblAutoHint.SetBounds(235, 296, 345, 23);
+            tglAuto.SetBounds(590, 289, 116, 32);
+        }
+        else
+        {
+            statusUpdate.SetBounds(40, 12, 678, 78);
+            btnCheck.SetBounds(40, 100, 180, 32);
+            btnUpdate.SetBounds(232, 100, 180, 32);
+            btnReleaseHistory.SetBounds(pending == null ? 232 : 424, 100, 146, 32);
+            lblAutoTitle.SetBounds(40, 160, 490, 25);
+            lblAutoHint.SetBounds(40, 185, 520, 23);
+            tglAuto.SetBounds(590, 160, 116, 32);
+        }
         panelUpd.Invalidate(true);
     }
 
@@ -1731,7 +1771,7 @@ sealed class MainForm : Form
         {
             var info = await Updater.Check(token);
             token.ThrowIfCancellationRequested();
-            lastUpdateCheck = DateTime.Now;
+            lastUpdateCheck = Updater.LastSuccessfulCheck ?? DateTime.Now;
             // Reset stale installer/marketing data if the release changed.
             if (pending?.Installer != info?.Installer)
             {
@@ -1766,7 +1806,7 @@ sealed class MainForm : Form
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch
+        catch (Exception ex)
         {
             if (!token.IsCancellationRequested)
             {
@@ -1776,8 +1816,9 @@ sealed class MainForm : Form
                 featureUpdates.Clear();
                 featureCard.Clear();
                 LayoutUpdatePanel(false);
-                SetUpdateState(UpdateState.Failed, "Could not check for updates",
-                    "Check your connection or try again later.");
+                string message = ex is UpdateCheckException || ex is InvalidDataException
+                    ? ex.Message : "Check your connection or try again later.";
+                SetUpdateState(UpdateState.Failed, "Could not check for updates", message);
             }
         }
         finally
@@ -1918,11 +1959,23 @@ sealed class MainForm : Form
 
     void FinishPageMotion()
     {
-        pageMotion.Stop();
-        if (currentPage != home)
-            foreach (var tile in new[] { tRec, tSource, tVideos, tSettings }) tile.CancelMotion();
-        foreach (var p in new[] { home, pageSource, pageSettings }) p.Visible = p == currentPage;
-        currentPage?.Invalidate(true); // do not leave pixels from the scaled snapshot
+        bool running = pageMotion.Running;
+        if (running) pageMotion.BeginHandoff();
+        try
+        {
+            if (currentPage != home)
+                foreach (var tile in new[] { tRec, tSource, tVideos, tSettings }) tile.CancelMotion(false);
+            foreach (var p in new[] { home, pageSource, pageSettings }) p.Visible = p == currentPage;
+            // Restore live HWNDs before removing the compositor. This keeps
+            // the final animation frame on-screen until native text is ready.
+            if (running && currentPage != null && Visible && !IsDisposed && !Program.SmokeTest)
+            {
+                currentPage.BringToFront();
+                MotionHandoff.PaintNow(currentPage);
+            }
+            else currentPage?.Invalidate(true);
+        }
+        finally { pageMotion.Stop(); }
         if (Visible && !IsDisposed) Reveal.Refresh();
     }
 
@@ -1963,18 +2016,18 @@ sealed class MainForm : Form
             target.Visible = true;
             Reveal.Clear();
             newImage = PageTransition.CapturePage(target, Theme.BlurOn);
-            pageMotion.Start(oldImage, newImage, target.Bounds);
-            oldImage = null; newImage = null; // ownership transferred to overlay
+            var outgoing = oldImage; var incoming = newImage;
+            oldImage = null; newImage = null;
+            pageMotion.Start(outgoing, incoming, target.Bounds);
             // Hiding a parent panel does not raise the tiles' OnVisibleChanged,
             // so close their press layers here or they stay on top of the next page.
-            foreach (var tile in new[] { tRec, tSource, tVideos, tSettings }) tile.CancelMotion();
+            foreach (var tile in new[] { tRec, tSource, tVideos, tSettings }) tile.CancelMotion(false);
             foreach (var p in new[] { home, pageSource, pageSettings }) p.Visible = false;
             return;
         }
         catch
         {
             // Unsupported snapshot/low-memory conditions never prevent navigation.
-            pageMotion.Stop();
         }
         finally { oldImage?.Dispose(); newImage?.Dispose(); }
         FinishPageMotion();
@@ -1989,8 +2042,8 @@ sealed class MainForm : Form
         {
             Reveal.Clear();
             snapshot = PageTransition.CapturePage(home, Theme.BlurOn);
-            pageMotion.Start(null, snapshot, home.Bounds);
-            snapshot = null;
+            var incoming = snapshot; snapshot = null;
+            pageMotion.Start(null, incoming, home.Bounds);
             home.Visible = false;
         }
         finally { snapshot?.Dispose(); }

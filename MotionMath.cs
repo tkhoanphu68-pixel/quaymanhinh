@@ -4,8 +4,8 @@ using System.Drawing;
 // Time-based curves from the approved demos. Independent of WinForms/paint.
 internal static class MotionMath
 {
-    public const int PulseMs = 1480, PressMs = 70, ReleaseMs = 180, PageMs = 340, ExitMs = 80;
-    public const int PulseFrames = 90;
+    public const int PulseMs = 1040, PressMs = 55, ReleaseMs = 130, PageMs = 224, ExitMs = 56;
+    public const int PulseFrames = 64;
 
     // Two opaque mattes: black contains premultiplied RGB, white adds
     // (1-alpha). Max channel coverage also tolerates GDI ClearType edges.
@@ -48,18 +48,15 @@ internal static class MotionMath
         return new PointF((float)(cx + rx * k), (float)(cy + ry * k));
     }
 
-    static readonly double[] Time = { 0, .17, .42, .76, 1 };
-    static readonly double[] Scale = { .946, .970, .987, .996, 1 };
-    static readonly double[] Alpha = { 0, .47, .79, .94, 1 };
-
+    // One continuous ease-out, faster at the beginning and without the
+    // velocity discontinuities of the old piecewise-linear keyframes.
     public static (float scale, float opacity, float oldOpacity) Page(double t)
     {
         t = Math.Clamp(t, 0, 1);
-        int i = 1;
-        while (i < Time.Length - 1 && t > Time[i]) i++;
-        double q = (t - Time[i - 1]) / (Time[i] - Time[i - 1]);
-        return ((float)(Scale[i - 1] + (Scale[i] - Scale[i - 1]) * q),
-            (float)(Alpha[i - 1] + (Alpha[i] - Alpha[i - 1]) * q),
-            (float)Math.Max(0, 1 - t * PageMs / ExitMs));
+        double remain = 1 - t;
+        double size = 1 - remain * remain * remain;
+        double fade = 1 - Math.Pow(remain, 2.6);
+        double old = 1 - Math.Min(1, t * PageMs / ExitMs);
+        return ((float)(.946 + .054 * size), (float)fade, (float)(old * old));
     }
 }

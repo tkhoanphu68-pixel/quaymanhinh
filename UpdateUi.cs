@@ -98,8 +98,8 @@ internal sealed class FeatureUpdateCard : Control
         SetStyle(ControlStyles.Opaque | ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
             ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         AccessibleName = "Featured ScreenRec update";
-        primary.SetBounds(16, 108, 218, 32);
-        secondary.SetBounds(244, 108, 174, 32);
+        primary.SetBounds(20, 139, 208, 34);
+        secondary.SetBounds(238, 139, 163, 34);
         Controls.AddRange(new Control[] { primary, secondary });
         primary.Click += (_, _) => { if (Content != null) Install?.Invoke(); };
         secondary.Click += (_, _) => { if (Content != null) Secondary?.Invoke(Content.Page.SecondaryAction); };
@@ -119,7 +119,7 @@ internal sealed class FeatureUpdateCard : Control
             if (img.Width > 2048 || img.Height > 2048) return false;
             // Decode once into a small, cached opaque slot. No image scaling
             // on the mouse-move path and no source stream kept open.
-            int w = 248, h = 152;
+            int w = 256, h = 184;
             next = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
             using (var g = Graphics.FromImage(next))
             {
@@ -159,16 +159,18 @@ internal sealed class FeatureUpdateCard : Control
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
-        Color surface = Theme.Mix(Color.FromArgb(30,30,34), Theme.Accent, .18);
+        // Quiet navy surface, independent of the wallpaper/accent; artwork
+        // gets a dedicated full-height slot rather than competing with text.
+        Color surface = Color.FromArgb(23, 31, 45);
         using (var b = new SolidBrush(surface)) g.FillRectangle(b, ClientRectangle);
         if (artwork != null)
             g.DrawImageUnscaled(artwork, Width-artwork.Width, 0);
-        using (var pen = new Pen(Theme.Mix(surface, Theme.Accent, .4)))
+        using (var pen = new Pen(Color.FromArgb(57,75,91)))
             g.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
         if (Content == null) return;
         const TextFormatFlags F = TextFormatFlags.NoPadding | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis;
-        TextRenderer.DrawText(g, Content.Page.Title, Heading, new Rectangle(16, 9, 408, 52), Color.White, F);
-        TextRenderer.DrawText(g, Content.Page.Description, Body, new Rectangle(16, 61, 408, 44),
+        TextRenderer.DrawText(g, Content.Page.Title, Heading, new Rectangle(20, 14, 385, 55), Color.White, F);
+        TextRenderer.DrawText(g, Content.Page.Description, Body, new Rectangle(20, 72, 385, 58),
             Color.FromArgb(226,226,226), F);
     }
 
