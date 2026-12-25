@@ -15,11 +15,14 @@
     <RootNamespace>ScreenRecSetup</RootNamespace>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>3.0.0</Version><Company>FluxCM</Company><Authors>Nguyen Khoi Nguyen</Authors><Product>ScreenRec</Product><Copyright>Copyright © 2026 Nguyen Khoi Nguyen (FluxCM)</Copyright>
+    <Version>3.1.0</Version><Company>FluxCM</Company><Authors>Nguyen Khoi Nguyen</Authors><Product>ScreenRec</Product><Copyright>Copyright © 2026 Nguyen Khoi Nguyen (FluxCM)</Copyright>
     <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="..\Localization\Language.cs" Link="Language.cs" />
+    <Compile Include="..\Localization\LanguagePicker.cs" Link="LanguagePicker.cs" />
+    <EmbeddedResource Include="..\Localization\*.txt" LogicalName="ScreenRec.Localization.%(Filename)%(Extension)" />
     <Compile Include="..\WindowDrag.cs" Link="WindowDrag.cs" />
     <Compile Include="..\Reveal.cs" Link="Reveal.cs" />
     <Compile Include="..\NativeBackdrop.cs" Link="NativeBackdrop.cs" />

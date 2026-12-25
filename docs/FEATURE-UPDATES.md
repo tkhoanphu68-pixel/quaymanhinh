@@ -1,4 +1,4 @@
-# Featured releases — ScreenRec 3.0 series
+# Featured releases — ScreenRec 3.x series
 
 The build publishes `ScreenRec-Setup.exe` and a generated `update.json` manifest for every release. Older releases without `update.json` remain supported. ScreenRec checks the latest stable release of `tkhoanphu68-pixel/quaymanhinh`. The featured card is **hidden** for the currently installed version, normal patches, missing files, invalid XML or an invalid thumbnail. If the pair is absent, only small metadata or asset-existence headers are fetched; no thumbnail or XML body is downloaded.
 
@@ -53,3 +53,6 @@ If the manifest is absent, it follows GitHub's public `/releases/latest` redirec
 4. Dismiss (if configured): card collapses; install button remains.
 5. Current or older release: no promotion.
 6. Open **Settings > About**: actual assembly version, developer, platform, description and project link.
+
+## ScreenRec 3.1
+The card uses a cached feathered gradient-blur transition between the image and text. The optional RELEASE-NOTES.md file is used as GitHub release notes, not as an additional required downloadable asset. Existing page.xml schema stays compatible with 3.0; the 3.1 client translates known 3.1 banner strings from its local dictionary. Future publisher-provided strings fall back to their original text.

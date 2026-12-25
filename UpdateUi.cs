@@ -1,5 +1,6 @@
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
 
 internal enum UpdateState { Idle, Checking, Current, Available, Downloading, Waiting, Installing, Failed }
 
@@ -10,8 +11,8 @@ internal sealed class UpdateStatusDisplay : Control
     static readonly Font Large = new("Segoe UI", 15f);
     static readonly Font Small = new("Segoe UI", 9.5f);
     Bitmap white, black;
-    string heading = "Software updates", detail = "Installed version: " + Updater.Current;
-    string checkedText = "Not checked yet";
+    string heading = L.T("Software updates"), detail = L.T("Installed version:") + " " + Updater.Current;
+    string checkedText = L.T("Not checked yet");
     UpdateState state;
     int progress = -2;
 
@@ -36,7 +37,7 @@ internal sealed class UpdateStatusDisplay : Control
     public void Set(UpdateState value, string title, string message, DateTime? last, int percent = -2)
     {
         state = value; heading = title; detail = message; progress = percent;
-        checkedText = last.HasValue ? "Last checked: " + last.Value.ToString("dd/MM/yyyy HH:mm") : "Not checked yet";
+        checkedText = last.HasValue ? L.T("Last checked:") + " " + last.Value.ToString("dd/MM/yyyy HH:mm") : L.T("Not checked yet");
         AccessibleDescription = title + ". " + message + ". " + checkedText;
         Invalidate();
     }
@@ -86,8 +87,9 @@ internal sealed class FeatureUpdateCard : Control
 {
     static readonly Font Heading = new("Segoe UI", 15f);
     static readonly Font Body = new("Segoe UI", 10f);
-    readonly RevealButton primary = new() { Text = "Download and install", Bordered = true, TabStop = true };
-    readonly RevealButton secondary = new() { Text = "Release notes", BaseColor = Theme.Button, TabStop = true };
+    static readonly Color CardSurface = Color.FromArgb(22, 24, 37);
+    readonly RevealButton primary = new() { Text = L.T("Download and install"), Bordered = true, TabStop = true };
+    readonly RevealButton secondary = new() { Text = L.T("Release notes"), BaseColor = Theme.Button, TabStop = true };
     Bitmap artwork;
     public FeaturePackage Content { get; private set; }
     public event Action Install;
@@ -119,26 +121,86 @@ internal sealed class FeatureUpdateCard : Control
             if (img.Width > 2048 || img.Height > 2048) return false;
             // Decode once into a small, cached opaque slot. No image scaling
             // on the mouse-move path and no source stream kept open.
-            int w = 256, h = 184;
-            next = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
-            using (var g = Graphics.FromImage(next))
-            {
-                g.Clear(Color.FromArgb(32, 32, 37));
-                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                double scale = Math.Max((double)w / img.Width, (double)h / img.Height);
-                float rw = (float)(img.Width * scale), rh = (float)(img.Height * scale);
-                g.DrawImage(img, new RectangleF((w-rw)/2,(h-rh)/2,rw,rh));
-            }
+            // One cached image: a softly defocused transition on the left,
+            // gradually revealing the sharp illustration on the right.
+            next = FeatheredArtwork(img, 316, 184);
             artwork = next; next = null;
             Content = package;
-            primary.Text = package.Page.PrimaryLabel;
-            secondary.Text = package.Page.SecondaryLabel;
+            primary.Text = L.T(package.Page.PrimaryLabel);
+            secondary.Text = L.T(package.Page.SecondaryLabel);
             AccessibleDescription = package.Page.Title + ". " + package.Page.Description;
             Invalidate();
             return true;
         }
         catch { Clear(); return false; }
         finally { next?.Dispose(); }
+    }
+
+    static Bitmap FeatheredArtwork(Image image, int w, int h)
+    {
+        using var sharp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+        using (var g = Graphics.FromImage(sharp))
+        {
+            g.Clear(CardSurface);
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            double scale = Math.Max((double)w / image.Width, (double)h / image.Height);
+            float rw = (float)(image.Width * scale), rh = (float)(image.Height * scale);
+            g.DrawImage(image, new RectangleF((w-rw)/2, (h-rh)/2, rw, rh));
+        }
+        using var tiny = new Bitmap(26, 15, PixelFormat.Format32bppPArgb);
+        using (var g = Graphics.FromImage(tiny))
+        {
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.DrawImage(sharp, new Rectangle(0,0,tiny.Width,tiny.Height));
+        }
+        using var soft = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+        using (var g = Graphics.FromImage(soft))
+        {
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.DrawImage(tiny, new Rectangle(0,0,w,h));
+        }
+        var result = new Bitmap(w,h,PixelFormat.Format32bppPArgb);
+        var rect = new Rectangle(0,0,w,h);
+        try
+        {
+            var a = sharp.LockBits(rect,ImageLockMode.ReadOnly,PixelFormat.Format32bppPArgb);
+            try
+            {
+                var b = soft.LockBits(rect,ImageLockMode.ReadOnly,PixelFormat.Format32bppPArgb);
+                try
+                {
+                    var dst = result.LockBits(rect,ImageLockMode.WriteOnly,PixelFormat.Format32bppPArgb);
+                    try
+                    {
+                        byte[] ar = new byte[w*4], br = new byte[w*4], output = new byte[w*4];
+                        for (int y = 0; y < h; y++)
+                        {
+                            Marshal.Copy(IntPtr.Add(a.Scan0,y*a.Stride),ar,0,ar.Length);
+                            Marshal.Copy(IntPtr.Add(b.Scan0,y*b.Stride),br,0,br.Length);
+                            for (int x = 0; x < w; x++)
+                            {
+                                double fade = MotionMath.Smooth(0,112,x);
+                                double detail = MotionMath.Smooth(30,152,x);
+                                int at = x*4;
+                                for (int c = 0; c < 3; c++)
+                                {
+                                    int bg = c == 0 ? CardSurface.B : c == 1 ? CardSurface.G : CardSurface.R;
+                                    double pixel = br[at+c] + (ar[at+c]-br[at+c])*detail;
+                                    output[at+c] = (byte)Math.Clamp((int)Math.Round(bg+(pixel-bg)*fade),0,255);
+                                }
+                                output[at+3] = 255;
+                            }
+                            Marshal.Copy(output,0,IntPtr.Add(dst.Scan0,y*dst.Stride),output.Length);
+                        }
+                    }
+                    finally { result.UnlockBits(dst); }
+                }
+                finally { soft.UnlockBits(b); }
+            }
+            finally { sharp.UnlockBits(a); }
+            return result;
+        }
+        catch { result.Dispose(); throw; }
     }
 
     public void SetBusy(bool busy) { primary.Enabled = !busy; secondary.Enabled = !busy; }
@@ -161,7 +223,7 @@ internal sealed class FeatureUpdateCard : Control
         var g = e.Graphics;
         // Quiet navy surface, independent of the wallpaper/accent; artwork
         // gets a dedicated full-height slot rather than competing with text.
-        Color surface = Color.FromArgb(23, 31, 45);
+        Color surface = CardSurface;
         using (var b = new SolidBrush(surface)) g.FillRectangle(b, ClientRectangle);
         if (artwork != null)
             g.DrawImageUnscaled(artwork, Width-artwork.Width, 0);
@@ -169,8 +231,8 @@ internal sealed class FeatureUpdateCard : Control
             g.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
         if (Content == null) return;
         const TextFormatFlags F = TextFormatFlags.NoPadding | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis;
-        TextRenderer.DrawText(g, Content.Page.Title, Heading, new Rectangle(20, 14, 385, 55), Color.White, F);
-        TextRenderer.DrawText(g, Content.Page.Description, Body, new Rectangle(20, 72, 385, 58),
+        TextRenderer.DrawText(g, L.T(Content.Page.Title), Heading, new Rectangle(20, 14, 385, 55), Color.White, F);
+        TextRenderer.DrawText(g, L.T(Content.Page.Description), Body, new Rectangle(20, 72, 385, 58),
             Color.FromArgb(226,226,226), F);
     }
 
@@ -208,20 +270,19 @@ internal sealed class AboutDisplay : Control
         if (icon != null) g.DrawImage(icon, new Rectangle(8, 14, 64, 64));
         const TextFormatFlags F = TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine;
         TextRenderer.DrawText(g, "ScreenRec", Head, new Rectangle(98, 4, Width-98, 45), Color.White, F);
-        TextRenderer.DrawText(g, "Version " + Updater.Current + " Re  •  FluxCM", LabelFont,
+        TextRenderer.DrawText(g, L.T("Version") + " " + Updater.Current + " Re  •  FluxCM", LabelFont,
             new Rectangle(100, 50, Width-100, 24), Theme.SubText, F);
-        TextRenderer.DrawText(g, "A lightweight Windows screen recorder for full screen, selected regions and windows. " +
-            "Record system audio and microphone, choose resolution and frame rate, and save to your own folder.",
+        TextRenderer.DrawText(g, L.T("Lightweight Windows recorder for full screen, regions and windows, with system audio and microphone."),
             LabelFont, new Rectangle(0, 102, Width, 56), Color.FromArgb(235,235,235),
             TextFormatFlags.NoPadding | TextFormatFlags.WordBreak);
         using (var line = new Pen(Theme.Frame)) g.DrawLine(line, 0, 169, Width, 169);
-        TextRenderer.DrawText(g, "Developer", Strong, new Rectangle(0, 183, 165, 23), Color.White, F);
+        TextRenderer.DrawText(g, L.T("Developer"), Strong, new Rectangle(0, 183, 165, 23), Color.White, F);
         TextRenderer.DrawText(g, "Nguyen Khoi Nguyen  /  FluxCM", LabelFont,
             new Rectangle(175, 183, Width-175, 23), Theme.SubText, F);
-        TextRenderer.DrawText(g, "Platform", Strong, new Rectangle(0, 216, 165, 23), Color.White, F);
+        TextRenderer.DrawText(g, L.T("Platform"), Strong, new Rectangle(0, 216, 165, 23), Color.White, F);
         TextRenderer.DrawText(g, "Windows 10 / 11  •  x64  •  .NET 8", LabelFont,
             new Rectangle(175, 216, Width-175, 23), Theme.SubText, F);
-        TextRenderer.DrawText(g, "Components", Strong, new Rectangle(0, 249, 165, 23), Color.White, F);
+        TextRenderer.DrawText(g, L.T("Components"), Strong, new Rectangle(0, 249, 165, 23), Color.White, F);
         TextRenderer.DrawText(g, "ScreenRecorderLib  •  Update icon by Icons8", LabelFont,
             new Rectangle(175, 249, Width-175, 23), Theme.SubText, F);
     }

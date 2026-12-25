@@ -143,6 +143,9 @@ internal sealed class PageTransition : Control
     readonly ImageAttributes opacity = new();
     readonly MotionLayer layer = new();
     bool finishPending, handingOff;
+    (int size, int alpha, int oldAlpha)? lastFrame;
+    [DllImport("user32.dll")]
+    static extern IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
     public event Action Completed;
     public bool Running => incoming != null;
 
@@ -262,7 +265,7 @@ internal sealed class PageTransition : Control
         Stop();
         outgoing = oldPage; incoming = newPage;
         finishPending = handingOff = false;
-        Bounds = bounds; progress = 0;
+        Bounds = bounds; progress = 0; lastFrame = null;
         Visible = true;
         BringToFront();
         if (Program.SmokeTest) return; // raster-only test, no live compositor needed
@@ -274,6 +277,14 @@ internal sealed class PageTransition : Control
         {
             if (!Running || handingOff || t <= 0) return;
             progress = t;
+            // The last part of the exponential tail often differs by less
+            // than a quarter pixel or one alpha level. Keep the clock but
+            // skip redundant GDI/UpdateLayeredWindow submissions.
+            var f = MotionMath.Page(t);
+            var key = ((int)Math.Round(Width * f.scale * 4),
+                (int)Math.Round(f.opacity * 255), (int)Math.Round(f.oldOpacity * 255));
+            if (t < 1 && lastFrame == key) return;
+            lastFrame = key;
             if (Theme.BlurOn)
             {
                 if (!PresentCurrentFrame()) { RequestComplete(); return; }
@@ -317,7 +328,7 @@ internal sealed class PageTransition : Control
     {
         Anim.Cancel((this, "page"));
         layer.Hide();
-        finishPending = handingOff = false;
+        finishPending = handingOff = false; lastFrame = null;
         if (!IsDisposed && Visible) Visible = false;
         outgoing?.Dispose(); outgoing = null;
         incoming?.Dispose(); incoming = null;
@@ -371,6 +382,39 @@ internal sealed class PageTransition : Control
         // Timer owns presentation, WM_PAINT only clears the native background.
         if (!Program.SmokeTest && Running && !layer.Shown && !handingOff && !finishPending && !PresentCurrentFrame())
             RequestComplete();
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        const int WM_LBUTTONDOWN = 0x0201;
+        if (m.Msg == WM_LBUTTONDOWN && Running && !handingOff && !Program.SmokeTest)
+        {
+            var owner = FindForm();
+            int pos = unchecked((int)m.LParam.ToInt64());
+            var screen = PointToScreen(new Point((short)(pos & 0xffff), (short)(pos >> 16)));
+            Complete();
+            // Deliver this same physical click to the now-visible control in
+            // our own form, not to a different process or the desktop.
+            Control target = owner;
+            while (target != null && !target.IsDisposed)
+            {
+                var next = target.GetChildAtPoint(target.PointToClient(screen),
+                    GetChildAtPointSkip.Invisible | GetChildAtPointSkip.Disabled);
+                if (next == null || next == this) break;
+                target = next;
+            }
+            if (target != null && target != owner && target != this &&
+                target.Visible && target.Enabled && target.IsHandleCreated && !target.IsDisposed)
+            {
+                Point p = target.PointToClient(screen);
+                if (target.ClientRectangle.Contains(p))
+                    SendMessage(target.Handle, WM_LBUTTONDOWN, m.WParam,
+                        new IntPtr((p.X & 0xffff) | ((p.Y & 0xffff) << 16)));
+            }
+            m.Result = IntPtr.Zero;
+            return;
+        }
+        base.WndProc(ref m);
     }
 
     internal void VerifyMidFrame(Bitmap target)

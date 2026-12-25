@@ -7,6 +7,7 @@ static class Program
 {
     internal static bool SmokeTest { get; private set; }
     internal static bool WindowShown;
+    internal static bool SuppressAutoUpdate;
     static bool failed;
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
@@ -16,6 +17,7 @@ static class Program
     static int Main(string[] args)
     {
         SmokeTest = args.Contains("--smoke-test");
+        SuppressAutoUpdate = args.Contains("--skip-auto-update");
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
         {
             if (e.ExceptionObject is Exception ex) Report("Unhandled error", ex);
@@ -43,6 +45,7 @@ static class Program
             if (SmokeTest) Application.ExitThread();
         };
         ApplicationConfiguration.Initialize();
+        L.Use(SmokeTest ? "en" : L.SavedOrSystem());
         using var form = new MainForm();
         Application.Run(form);
     }
@@ -651,7 +654,7 @@ sealed class RegionForm : Form
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
-        e.Graphics.DrawString("Drag to select the area to record  •  Esc to cancel",
+        e.Graphics.DrawString(L.T("Drag to select the area to record  •  Esc to cancel"),
             Font, Brushes.White, 20, 20);
         if (rect.IsEmpty) return;
         e.Graphics.FillRectangle(Brushes.White, rect);
@@ -769,7 +772,7 @@ sealed class ToggleSwitch : Control
             g.FillEllipse(Brushes.White, (float)(9 + 16 * knob), 9f, 10f, 10f);
         }
 
-        TextRenderer.DrawText(g, on ? "On" : "Off", Font, new Rectangle(52, 0, 56, Height), Color.White,
+        TextRenderer.DrawText(g, on ? L.T("On") : L.T("Off"), Font, new Rectangle(52, 0, Math.Max(1, Width - 52), Height), Color.White,
             TextFormatFlags.NoPadding | TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
     }
 }
@@ -892,11 +895,14 @@ sealed class PivotTab : Control
         var g = e.Graphics;
         Theme.FillBg(g, ClientRectangle, Theme.Bg);
         Color c = active ? Color.White : (hot ? Color.FromArgb(220, 220, 220) : Color.FromArgb(150, 150, 150));
-        TextRenderer.DrawText(g, Text, F, new Rectangle(0, 0, Width, Height - 6), c,
-            TextFormatFlags.NoPadding | TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+        int textWidth = TextRenderer.MeasureText(Text, F, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
+        using var smaller = textWidth > Width ? new Font(F.FontFamily, Math.Max(9f, F.Size * Width / Math.Max(1, textWidth))) : null;
+        var font = smaller ?? F;
+        TextRenderer.DrawText(g, Text, font, new Rectangle(0, 0, Width, Height - 6), c,
+            TextFormatFlags.NoPadding | TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
         if (active)
         {
-            int w = TextRenderer.MeasureText(Text, F, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding).Width;
+            int w = Math.Min(Width, TextRenderer.MeasureText(Text, font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width);
             using var b = new SolidBrush(Theme.Accent);
             g.FillRectangle(b, 0, Height - 3, w, 3);
         }
@@ -1275,11 +1281,11 @@ sealed class MainForm : Form
     readonly PageTransition pageMotion = new();
 
     // ---- home tiles ----
-    readonly Tile tRec = new() { Glyph = "\uE714", Title = "Record screen", Filled = true };
-    readonly Tile tSource = new() { Glyph = "\uE7F4", Title = "Capture source", Subtitle = "Full screen, region, window" };
-    readonly Tile tVideos = new() { Glyph = "\uE8B7", Title = "Recordings", Subtitle = "View and open your videos" };
-    readonly Tile tSettings = new() { Glyph = "\uE713", Title = "Settings", Subtitle = "Audio, resolution, FPS, codec" };
-    readonly Label lblStatus = new() { Text = "Ready", AutoSize = false, ForeColor = Theme.SubText, BackColor = Color.Transparent };
+    readonly Tile tRec = new() { Glyph = "\uE714", Title = L.T("Record screen"), Filled = true };
+    readonly Tile tSource = new() { Glyph = "\uE7F4", Title = L.T("Capture source"), Subtitle = L.T("Full screen, region, window") };
+    readonly Tile tVideos = new() { Glyph = "\uE8B7", Title = L.T("Recordings"), Subtitle = L.T("View and open your videos") };
+    readonly Tile tSettings = new() { Glyph = "\uE713", Title = L.T("Settings"), Subtitle = L.T("Audio, resolution, FPS, codec") };
+    readonly Label lblStatus = new() { Text = L.T("Ready"), AutoSize = false, ForeColor = Theme.SubText, BackColor = Color.Transparent };
 
     // ---- source page ----
     readonly RevealCombo cbSource = new();
@@ -1291,7 +1297,7 @@ sealed class MainForm : Form
     };
     readonly RevealButton btnRegion = new()
     {
-        Text = "Select region...", BaseColor = Theme.Button, Visible = false
+        Text = L.T("Select region..."), BaseColor = Theme.Button, Visible = false
     };
 
     // ---- settings page ----
@@ -1300,25 +1306,25 @@ sealed class MainForm : Form
     readonly RevealCombo cbFps = new();
     readonly RevealCombo cbCodec = new();
     readonly FieldBox txtFolder = new();
-    readonly RevealButton btnBrowse = new() { Text = "Browse...", BaseColor = Theme.Button };
+    readonly RevealButton btnBrowse = new() { Text = L.T("Browse..."), BaseColor = Theme.Button };
     readonly Label lblFree = new() { AutoSize = false, ForeColor = Theme.SubText, BackColor = Color.Transparent };
-    readonly CheckBox chkFixedFps = new() { Text = "Fixed FPS", AutoSize = true, BackColor = Color.Transparent, ForeColor = Color.White };
-    readonly CheckBox chkCursor = new() { Text = "Show mouse cursor", Checked = true, AutoSize = true };
-    readonly CheckBox chkTray   = new() { Text = "Minimize to tray while recording", Checked = true, AutoSize = true };
+    readonly CheckBox chkFixedFps = new() { Text = L.T("Fixed FPS"), AutoSize = true, BackColor = Color.Transparent, ForeColor = Color.White };
+    readonly CheckBox chkCursor = new() { Text = L.T("Show mouse cursor"), Checked = true, AutoSize = true };
+    readonly CheckBox chkTray   = new() { Text = L.T("Minimize to tray while recording"), Checked = true, AutoSize = true };
 
     // ---- settings: tabs + personalization ----
-    readonly PivotTab tabRec = new() { Text = "Recording", Active = true };
-    readonly PivotTab tabPers = new() { Text = "Personalization" };
+    readonly PivotTab tabRec = new() { Text = L.T("Recording"), Active = true };
+    readonly PivotTab tabPers = new() { Text = L.T("Personalization") };
     readonly Surface panelRec = new();
     readonly Surface panelPers = new();
     readonly SwatchPicker swatches = new();
-    readonly RevealButton btnCustom = new() { Text = "Custom color...", BaseColor = Theme.Button };
+    readonly RevealButton btnCustom = new() { Text = L.T("Custom color..."), BaseColor = Theme.Button };
     readonly ToggleSwitch tglBlur = new();
     readonly ToggleSwitch tglBg = new();
     readonly OpacitySlider sldOpacity = new();
     readonly Label lblBlurDesc = new()
     {
-        Text = "Keep the Acrylic background while moving the window and recording.",
+        Text = L.T("Keep the Acrylic background while moving the window and recording."),
         ForeColor = Theme.SubText, BackColor = Color.Transparent, Font = new Font("Segoe UI", 9.5f)
     };
 
@@ -1367,15 +1373,15 @@ sealed class MainForm : Form
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
         if (Icon != null) tray.Icon = Icon;
 
-        cbSource.Items.AddRange(new object[] { "Full screen", "Region (drag to select)", "Window" });
+        cbSource.Items.AddRange(new object[] { L.T("Full screen"), L.T("Region (drag to select)"), L.T("Window") });
         cbSource.SelectedIndex = 0;
-        cbAudio.Items.AddRange(new object[] { "System audio only", "System audio + Microphone", "No audio" });
+        cbAudio.Items.AddRange(new object[] { L.T("System audio only"), L.T("System audio + Microphone"), L.T("No audio") });
         cbAudio.SelectedIndex = 0;
-        cbRes.Items.AddRange(new object[] { "Native", "1080p", "720p", "480p" });
+        cbRes.Items.AddRange(new object[] { L.T("Native"), "1080p", "720p", "480p" });
         cbRes.SelectedIndex = 0;
         cbFps.Items.AddRange(new object[] { "24", "30", "60" });
         cbFps.SelectedIndex = 1;
-        cbCodec.Items.AddRange(new object[] { "H.264 (best compatibility)", "HEVC / H.265 (smaller files)" });
+        cbCodec.Items.AddRange(new object[] { L.T("H.264 (best compatibility)"), L.T("HEVC / H.265 (smaller files)") });
         cbCodec.SelectedIndex = 0;
 
         BuildHome();
@@ -1426,9 +1432,9 @@ sealed class MainForm : Form
         tray.Visible = false;
         tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) RestoreFromTray(); };
         var menu = new ContextMenuStrip();
-        menu.Items.Add("Show window", null, (_, _) => RestoreFromTray());
-        menu.Items.Add("Stop recording", null, (_, _) => { if (recording) Toggle(); });
-        menu.Items.Add("Exit", null, (_, _) => Close());
+        menu.Items.Add(L.T("Show window"), null, (_, _) => RestoreFromTray());
+        menu.Items.Add(L.T("Stop recording"), null, (_, _) => { if (recording) Toggle(); });
+        menu.Items.Add(L.T("Exit"), null, (_, _) => Close());
         tray.ContextMenuStrip = menu;
 
         // On supported Windows 11 builds use Mica by default on fresh installs.
@@ -1540,7 +1546,7 @@ sealed class MainForm : Form
     {
         p.Controls.Add(new Label
         {
-            Text = label, Left = 40, Top = y + 7, Width = 160,
+            Text = label, Left = 40, Top = y + 4, Width = 168, Height = 32, AutoEllipsis = true,
             ForeColor = Color.White, BackColor = Color.Transparent
         });
         c.SetBounds(210, y, width, 32);
@@ -1550,14 +1556,14 @@ sealed class MainForm : Form
 
     void BuildSourcePage()
     {
-        BuildPage(pageSource, "Capture source");
+        BuildPage(pageSource, L.T("Capture source"));
         int y = 100;
-        y = AddRow(pageSource, y, "Record", cbSource);
+        y = AddRow(pageSource, y, L.T("Record"), cbSource);
 
         // Window picker and region button share the same row
         pageSource.Controls.Add(new Label
         {
-            Text = "Details", Left = 40, Top = y + 5, Width = 160,
+            Text = L.T("Details"), Left = 40, Top = y + 5, Width = 160,
             ForeColor = Color.White, BackColor = Color.Transparent
         });
         cbWindow.SetBounds(210, y, 290, 32);
@@ -1568,10 +1574,10 @@ sealed class MainForm : Form
 
     void BuildSettingsPage()
     {
-        BuildPage(pageSettings, "Settings");
+        BuildPage(pageSettings, L.T("Settings"));
 
-        tabRec.SetBounds(40, 68, 92, 34);
-        tabPers.SetBounds(148, 68, 140, 34);
+        tabRec.SetBounds(40, 68, 105, 34);
+        tabPers.SetBounds(154, 68, 145, 34);
         pageSettings.Controls.AddRange(new Control[] { tabRec, tabPers });
 
         panelRec.SetBounds(0, 112, W - 2, 336);
@@ -1581,16 +1587,16 @@ sealed class MainForm : Form
 
         // ---------- Recording ----------
         int y = 8;
-        y = AddRow(panelRec, y, "Audio", cbAudio);
-        y = AddRow(panelRec, y, "Resolution", cbRes);
+        y = AddRow(panelRec, y, L.T("Audio"), cbAudio);
+        y = AddRow(panelRec, y, L.T("Resolution"), cbRes);
         chkFixedFps.Location = new Point(558, y + 5);
         panelRec.Controls.Add(chkFixedFps);
-        y = AddRow(panelRec, y, "Frame rate (FPS)", cbFps);
-        y = AddRow(panelRec, y, "Video codec", cbCodec);
+        y = AddRow(panelRec, y, L.T("Frame rate (FPS)"), cbFps);
+        y = AddRow(panelRec, y, L.T("Video codec"), cbCodec);
 
         panelRec.Controls.Add(new Label
         {
-            Text = "Save to", Left = 40, Top = y + 7, Width = 160,
+            Text = L.T("Save to"), Left = 40, Top = y + 7, Width = 160,
             ForeColor = Color.White, BackColor = Color.Transparent
         });
         txtFolder.SetBounds(210, y, 240, 32);
@@ -1613,7 +1619,7 @@ sealed class MainForm : Form
         // ---------- Personalization ----------
         panelPers.Controls.Add(new Label
         {
-            Text = "Accent color", Left = 40, Top = 14, Width = 160,
+            Text = L.T("Accent color"), Left = 40, Top = 14, Width = 160,
             ForeColor = Color.White, BackColor = Color.Transparent
         });
         swatches.Location = new Point(206, 8);
@@ -1621,23 +1627,24 @@ sealed class MainForm : Form
 
         panelPers.Controls.Add(new Label
         {
-            Text = NativeBackdrop.SupportsMica ? "Mica background" : "Blur background", Left = 40, Top = 151, Width = 160,
+            Text = NativeBackdrop.SupportsMica ? L.T("Mica background") : L.T("Blur background"), Left = 40, Top = 151, Width = 160,
             ForeColor = Color.White, BackColor = Color.Transparent
         });
         tglBlur.Location = new Point(210, 146);
         lblBlurDesc.SetBounds(210, 184, 520, 44);
         panelPers.Controls.AddRange(new Control[] { swatches, btnCustom, tglBlur, lblBlurDesc });
-        panelPers.Controls.Add(new Label { Text = "Accent background", Left = 40, Top = 241, Width = 165, BackColor = Color.Transparent });
+        panelPers.Controls.Add(new Label { Text = L.T("Accent background"), Left = 40, Top = 241, Width = 165, BackColor = Color.Transparent });
         tglBg.Location = new Point(210, 236);
-        panelPers.Controls.Add(new Label { Text = "Color opacity", Left = 40, Top = 285, Width = 165, BackColor = Color.Transparent });
+        panelPers.Controls.Add(new Label { Text = L.T("Color opacity"), Left = 40, Top = 285, Width = 165, BackColor = Color.Transparent });
         sldOpacity.SetBounds(210, 280, 260, 28);
         panelPers.Controls.AddRange(new Control[] { tglBg, sldOpacity });
         tglBg.CheckedChanged += (_, _) => { Theme.BgFollow = tglBg.Checked; ApplyTheme(); };
         sldOpacity.Changed += () => { Theme.Opacity = sldOpacity.Value; ApplyTheme(); };
 
         // ---- Software update / About ----
-        tabUpd.SetBounds(304, 68, 160, 34);
-        tabAbout.SetBounds(480, 68, 105, 34);
+        tabUpd.SetBounds(308, 68, 156, 34);
+        tabAbout.SetBounds(473, 68, 111, 34);
+        tabLanguage.SetBounds(593, 68, 126, 34);
         panelUpd.SetBounds(0, 112, W - 2, 336);
         panelAbout.SetBounds(0, 112, W - 2, 336);
         panelUpd.BackColor = panelAbout.BackColor = Theme.Bg;
@@ -1659,9 +1666,29 @@ sealed class MainForm : Form
         lblCopyright.SetBounds(222, 291, 496, 24);
         panelAbout.Controls.AddRange(new Control[] { aboutDisplay, btnProject, lblCopyright });
 
-        pageSettings.Controls.AddRange(new Control[] { tabUpd, tabAbout, panelUpd, panelAbout });
+        panelLanguage.SetBounds(0, 112, W - 2, 336);
+        panelLanguage.BackColor = Theme.Bg;
+        var languageHeading = new Label { Text = L.T("Language"), Font = new Font("Segoe UI", 15f),
+            ForeColor = Color.White, BackColor = Color.Transparent };
+        languageHeading.SetBounds(40, 18, 670, 36);
+        lblLanguage.SetBounds(40, 66, 670, 32);
+        lblLanguage.Font = new Font("Segoe UI", 12f);
+        lblLanguage.Text = L.Name(L.Current) + "  (" + L.Current + ")";
+        btnLanguage.SetBounds(40, 118, 250, 36);
+        lblLanguageNote.SetBounds(40, 172, 670, 48);
+        btnLanguageRestart.SetBounds(40, 232, 250, 36);
+        btnLanguage.Click += (_, _) => ChooseLanguage();
+        btnLanguageRestart.Click += (_, _) =>
+        {
+            if (recording || busySaving || updating) return;
+            SaveSettings();
+            Application.Restart();
+        };
+        panelLanguage.Controls.AddRange(new Control[] { languageHeading, lblLanguage, btnLanguage, lblLanguageNote, btnLanguageRestart });
+        pageSettings.Controls.AddRange(new Control[] { tabUpd, tabAbout, tabLanguage, panelUpd, panelAbout, panelLanguage });
         tabUpd.Click += (_, _) => ShowSettingsTab(2);
         tabAbout.Click += (_, _) => ShowSettingsTab(3);
+        tabLanguage.Click += (_, _) => ShowSettingsTab(4);
         btnCheck.Click += async (_, _) => await CheckUpdate();
         btnUpdate.Click += async (_, _) => await InstallUpdate();
         btnReleaseHistory.Click += (_, _) => OpenProjectUrl(Updater.ReleasesUrl);
@@ -1685,18 +1712,24 @@ sealed class MainForm : Form
         ShowSettingsTab(0);
     }
 
-    readonly PivotTab tabUpd = new() { Text = "Software update" };
-    readonly PivotTab tabAbout = new() { Text = "About" };
+    readonly PivotTab tabUpd = new() { Text = L.T("Software update") };
+    readonly PivotTab tabAbout = new() { Text = L.T("About") };
+    readonly PivotTab tabLanguage = new() { Text = L.T("Language") };
+    readonly Surface panelLanguage = new();
+    readonly Label lblLanguage = new() { Text = "", ForeColor = Color.White, BackColor = Color.Transparent, AutoEllipsis = true };
+    readonly Label lblLanguageNote = new() { ForeColor = Theme.SubText, BackColor = Color.Transparent };
+    readonly RevealButton btnLanguage = new() { Text = L.T("Choose a language"), BaseColor = Theme.Button, TabStop = true };
+    readonly RevealButton btnLanguageRestart = new() { Text = L.T("Restart now"), Bordered = true, TabStop = true, Visible = false };
     readonly Surface panelUpd = new(), panelAbout = new();
     readonly UpdateStatusDisplay statusUpdate = new();
     readonly FeatureUpdateCard featureCard = new();
     readonly AboutDisplay aboutDisplay = new();
-    readonly RevealButton btnCheck = new() { Text = "Check for updates", BaseColor = Theme.Button, TabStop = true };
-    readonly RevealButton btnUpdate = new() { Text = "Download and install", Bordered = true, TabStop = true };
-    readonly RevealButton btnReleaseHistory = new() { Text = "Release history", BaseColor = Theme.Button, TabStop = true };
-    readonly RevealButton btnProject = new() { Text = "GitHub project", BaseColor = Theme.Button, TabStop = true };
-    readonly Label lblAutoTitle = new() { Text = "Automatic updates", BackColor = Color.Transparent, Font = new Font("Segoe UI", 11f) };
-    readonly Label lblAutoHint = new() { Text = "Install routine releases when recording is idle.", ForeColor = Theme.SubText, BackColor = Color.Transparent };
+    readonly RevealButton btnCheck = new() { Text = L.T("Check for updates"), BaseColor = Theme.Button, TabStop = true };
+    readonly RevealButton btnUpdate = new() { Text = L.T("Download and install"), Bordered = true, TabStop = true };
+    readonly RevealButton btnReleaseHistory = new() { Text = L.T("Release history"), BaseColor = Theme.Button, TabStop = true };
+    readonly RevealButton btnProject = new() { Text = L.T("GitHub project"), BaseColor = Theme.Button, TabStop = true };
+    readonly Label lblAutoTitle = new() { Text = L.T("Automatic updates"), BackColor = Color.Transparent, Font = new Font("Segoe UI", 11f) };
+    readonly Label lblAutoHint = new() { Text = L.T("Install routine releases when recording is idle."), ForeColor = Theme.SubText, BackColor = Color.Transparent };
     readonly Label lblCopyright = new() { Text = "© 2026 Nguyen Khoi Nguyen (FluxCM)", ForeColor = Theme.SubText, BackColor = Color.Transparent };
     readonly ToggleSwitch tglAuto = new();
     readonly System.Windows.Forms.Timer updTimer = new() { Interval = 30 * 60 * 1000 };
@@ -1708,6 +1741,23 @@ sealed class MainForm : Form
     DateTime? lastUpdateCheck;
     bool checking, updating, featureShown, settingsReady;
     UpdateState updateState;
+
+    void ChooseLanguage()
+    {
+        if (recording || busySaving || updating) return;
+        using var picker = new LanguagePicker(L.SavedOrSystem(), false);
+        if (picker.ShowDialog(this) != DialogResult.OK) return;
+        if (!L.Save(picker.SelectedCode))
+        {
+            MessageBox.Show(this, L.T("Error:") + " language.txt", "ScreenRec", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        lblLanguage.Text = L.Name(picker.SelectedCode) + "  (" + picker.SelectedCode + ")";
+        bool changed = picker.SelectedCode != L.Current;
+        lblLanguageNote.Text = changed ? L.T("Language saved. Restart ScreenRec to apply it.", picker.SelectedCode) : "";
+        btnLanguageRestart.Text = L.T("Restart now", picker.SelectedCode);
+        btnLanguageRestart.Visible = changed;
+    }
 
     void OpenProjectUrl(string url)
     {
@@ -1747,7 +1797,7 @@ sealed class MainForm : Form
     {
         bool busy = checking || updating;
         btnCheck.Enabled = !busy;
-        btnCheck.Text = checking ? "Checking..." : "Check for updates";
+        btnCheck.Text = checking ? L.T("Checking...") : L.T("Check for updates");
         btnUpdate.Visible = !featureShown && pending != null;
         btnUpdate.Enabled = !busy && pending != null;
         featureCard.SetBusy(busy);
@@ -1766,7 +1816,7 @@ sealed class MainForm : Form
         bool auto = false;
         checking = true;
         RefreshUpdateControls();
-        SetUpdateState(UpdateState.Checking, "Checking for updates...", "Installed version: " + Updater.Current + " Re");
+        SetUpdateState(UpdateState.Checking, L.T("Checking for updates..."), L.T("Installed version:") + " " + Updater.Current + " Re");
         try
         {
             var info = await Updater.Check(token);
@@ -1784,25 +1834,25 @@ sealed class MainForm : Form
                 featureUpdates.Clear();
                 featureCard.Clear();
                 LayoutUpdatePanel(false);
-                SetUpdateState(UpdateState.Current, "ScreenRec is up to date", "Installed version: " + Updater.Current + " Re");
+                SetUpdateState(UpdateState.Current, L.T("ScreenRec is up to date"), L.T("Installed version:") + " " + Updater.Current + " Re");
             }
             else
             {
                 FeaturePackage package = null;
                 if (info.IsFeatureRelease)
                 {
-                    SetUpdateState(UpdateState.Checking, "Preparing update information", $"ScreenRec {info.Version} Re is available");
+                    SetUpdateState(UpdateState.Checking, L.T("Preparing update information"), $"ScreenRec {info.Version} Re  •  " + L.T("Update available"));
                     package = await featureUpdates.Load(info, token);
                     token.ThrowIfCancellationRequested();
                 }
                 else featureUpdates.Clear();
                 bool hasCard = featureCard.SetContent(package);
                 LayoutUpdatePanel(hasCard && dismissedFeatureVersion != info.Version);
-                SetUpdateState(UpdateState.Available, "Update available",
-                    $"ScreenRec {info.Version} Re  •  Installed: {Updater.Current} Re");
-                if (!recording) lblStatus.Text = $"ScreenRec {info.Version} Re is available.";
+                SetUpdateState(UpdateState.Available, L.T("Update available"),
+                    $"ScreenRec {info.Version} Re  •  " + L.T("Installed version:") + $" {Updater.Current} Re");
+                if (!recording) lblStatus.Text = $"ScreenRec {info.Version} Re  •  " + L.T("Update available");
                 // A promoted release is optional even if auto-update is enabled.
-                auto = tglAuto.Checked && !info.IsFeatureRelease;
+                auto = tglAuto.Checked && !info.IsFeatureRelease && !Program.SuppressAutoUpdate;
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -1817,8 +1867,8 @@ sealed class MainForm : Form
                 featureCard.Clear();
                 LayoutUpdatePanel(false);
                 string message = ex is UpdateCheckException || ex is InvalidDataException
-                    ? ex.Message : "Check your connection or try again later.";
-                SetUpdateState(UpdateState.Failed, "Could not check for updates", message);
+                    ? ex.Message : L.T("Check your connection or try again later.");
+                SetUpdateState(UpdateState.Failed, L.T("Could not check for updates"), message);
             }
         }
         finally
@@ -1841,21 +1891,21 @@ sealed class MainForm : Form
         {
             if (downloaded == null || !File.Exists(downloaded))
             {
-                SetUpdateState(UpdateState.Downloading, "Downloading update...", $"ScreenRec {release.Version} Re", 0);
+                SetUpdateState(UpdateState.Downloading, L.T("Downloading update..."), $"ScreenRec {release.Version} Re", 0);
                 var progress = new Progress<int>(percent =>
                 {
                     if (!token.IsCancellationRequested && updating && updateState == UpdateState.Downloading)
-                        SetUpdateState(UpdateState.Downloading, "Downloading update...",
+                        SetUpdateState(UpdateState.Downloading, L.T("Downloading update..."),
                             $"ScreenRec {release.Version} Re" + (percent >= 0 ? $"  •  {percent}%" : ""), percent);
                 });
                 downloaded = await Updater.Download(release, progress, token);
             }
             token.ThrowIfCancellationRequested();
             if (recording || busySaving)
-                SetUpdateState(UpdateState.Waiting, "Update ready", "Installation will start when the recording has been saved.", 100);
+                SetUpdateState(UpdateState.Waiting, L.T("Update ready"), "Installation will start when the recording has been saved.", 100);
             while (recording || busySaving) await System.Threading.Tasks.Task.Delay(3000, token);
             token.ThrowIfCancellationRequested();
-            SetUpdateState(UpdateState.Installing, "Installing update...", $"ScreenRec {release.Version} Re");
+            SetUpdateState(UpdateState.Installing, L.T("Installing update..."), $"ScreenRec {release.Version} Re");
             Process.Start(new ProcessStartInfo(downloaded, "/update") { UseShellExecute = true });
             Close();
         }
@@ -1865,7 +1915,7 @@ sealed class MainForm : Form
             if (downloaded != null) { try { File.Delete(downloaded); } catch { } }
             downloaded = null;
             if (!token.IsCancellationRequested)
-                SetUpdateState(UpdateState.Failed, "Update could not be installed", "Check your connection and try again.");
+                SetUpdateState(UpdateState.Failed, L.T("Update could not be installed"), L.T("Check your connection and try again."));
         }
         finally
         {
@@ -1878,9 +1928,9 @@ sealed class MainForm : Form
 
     void ShowSettingsTab(int i)
     {
-        if (currentTab == i || i < 0 || i > 3) return;
-        var panels = new[] { panelRec, panelPers, panelUpd, panelAbout };
-        var tabs = new[] { tabRec, tabPers, tabUpd, tabAbout };
+        if (currentTab == i || i < 0 || i > 4) return;
+        var panels = new[] { panelRec, panelPers, panelUpd, panelAbout, panelLanguage };
+        var tabs = new[] { tabRec, tabPers, tabUpd, tabAbout, tabLanguage };
         if (currentTab >= 0) Entrance(panels[i], i > currentTab ? 70 : -70, 0);
         currentTab = i;
         for (int n = 0; n < panels.Length; n++)
@@ -1901,7 +1951,7 @@ sealed class MainForm : Form
     void ApplyTheme()
     {
         CancelVisualMotion();
-        foreach (var p in new[] { home, pageSource, pageSettings, panelRec, panelPers, panelUpd, panelAbout, titleBar }) p.BackColor = Theme.Bg;
+        foreach (var p in new[] { home, pageSource, pageSettings, panelRec, panelPers, panelUpd, panelAbout, panelLanguage, titleBar }) p.BackColor = Theme.Bg;
         btnUpdate.BaseColor = Theme.Mix(Color.FromArgb(32,32,32), Theme.Accent, .65);
         featureCard.RefreshTheme();
         ApplyBlur();
@@ -1930,16 +1980,16 @@ sealed class MainForm : Form
                 }
                 if (Theme.MicaActive)
                 {
-                    lblBlurDesc.Text = "Native Mica follows Windows. Accent background and opacity apply to menus and when Mica is off.";
+                    lblBlurDesc.Text = L.T("Native Mica follows Windows. Accent and opacity apply to menus and when Mica is off.");
                     return;
                 }
-                lblBlurDesc.Text = "Mica is unavailable; using the Acrylic fallback.";
+                lblBlurDesc.Text = L.T("Blur background") + " • Acrylic";
             }
             else
             {
                 if (Theme.MicaActive) NativeBackdrop.Disable(Handle);
                 Theme.MicaActive = false;
-                lblBlurDesc.Text = "Use the native Windows 11 Mica background.";
+                lblBlurDesc.Text = L.T("Mica background") + " • Windows 11";
             }
         }
         if (!Theme.BlurOn) { Blur.Set(Handle, Blur.Off, Color.Black, 0); return; }
@@ -2008,7 +2058,7 @@ sealed class MainForm : Form
             RestorePagePosition(previous);
             RestorePagePosition(target);
             if (previous == pageSettings || target == pageSettings)
-                foreach (var panel in new[] { panelRec, panelPers, panelUpd, panelAbout }) RestorePagePosition(panel);
+                foreach (var panel in new[] { panelRec, panelPers, panelUpd, panelAbout, panelLanguage }) RestorePagePosition(panel);
             Reveal.Clear();
             oldImage = PageTransition.CapturePage(previous, Theme.BlurOn);
             // DrawToBitmap requires children to be visible. No message-loop
@@ -2189,7 +2239,7 @@ sealed class MainForm : Form
             foreach (bool state in new[] { false, true })
             {
                 tglBlur.Checked = state;
-                if (new[] { home, pageSource, pageSettings, panelRec, panelPers, panelUpd, panelAbout, titleBar }
+                if (new[] { home, pageSource, pageSettings, panelRec, panelPers, panelUpd, panelAbout, panelLanguage, titleBar }
                     .Any(p => p.BackColor.ToArgb() != Theme.Bg.ToArgb()))
                     throw new InvalidOperationException("Backdrop panel colors are not synchronized.");
             }
@@ -2239,10 +2289,10 @@ sealed class MainForm : Form
     void UpdateSummary()
     {
         if (recording) return;
-        string src = cbSource.SelectedIndex switch { 1 => "Region", 2 => "Window", _ => "Full screen" };
-        string res = cbRes.SelectedIndex == 0 ? "Native" : (string)cbRes.SelectedItem;
-        tRec.Title = "Record screen";
-        string rate = chkFixedFps.Checked ? $"{cbFps.SelectedItem} FPS" : $"Up to {cbFps.SelectedItem} FPS";
+        string src = cbSource.SelectedIndex switch { 1 => L.T("Region"), 2 => L.T("Window"), _ => L.T("Full screen") };
+        string res = cbRes.SelectedIndex == 0 ? L.T("Native") : (string)cbRes.SelectedItem;
+        tRec.Title = L.T("Record screen");
+        string rate = chkFixedFps.Checked ? $"{cbFps.SelectedItem} FPS" : L.T("Up to") + $" {cbFps.SelectedItem} FPS";
         tRec.Subtitle = $"{src}  •  {res}  •  {rate}  •  F9";
     }
 
@@ -2258,8 +2308,8 @@ sealed class MainForm : Form
 
     void UpdateRegionText() =>
         btnRegion.Text = region.IsEmpty
-            ? "Select region..."
-            : $"Region {region.Width} x {region.Height}  (click to change)";
+            ? L.T("Select region...")
+            : L.T("Region") + $" {region.Width} × {region.Height}  •  " + L.T("Select region...");
 
     void PickRegion()
     {
@@ -2305,7 +2355,7 @@ sealed class MainForm : Form
     {
         using var d = new FolderBrowserDialog
         {
-            Description = "Choose where to save videos (any drive)",
+            Description = L.T("Choose where to save videos (any drive)"),
             SelectedPath = Directory.Exists(outDir) ? outDir : "",
             UseDescriptionForTitle = true
         };
@@ -2320,7 +2370,7 @@ sealed class MainForm : Form
         try
         {
             var di = new DriveInfo(Path.GetPathRoot(outDir)!);
-            lblFree.Text = $"Drive {di.Name}  •  {di.AvailableFreeSpace / 1073741824.0:0.0} GB free";
+            lblFree.Text = L.T("Drive") + $" {di.Name}  •  {di.AvailableFreeSpace / 1073741824.0:0.0} " + L.T("GB free");
         }
         catch { lblFree.Text = ""; }
     }
@@ -2436,7 +2486,7 @@ sealed class MainForm : Form
         switch (cbSource.SelectedIndex)
         {
             case 1: // Region
-                if (region.IsEmpty) { lblStatus.Text = "No region selected. Open Capture source and pick one."; return null; }
+                if (region.IsEmpty) { lblStatus.Text = L.T("No region selected. Open Capture source and pick one."); return null; }
                 var d = DisplayRecordingSource.MainMonitor;
                 d.SourceRect = new ScreenRect(region.X, region.Y, region.Width, region.Height);
                 src = d; srcW = region.Width; srcH = region.Height;
@@ -2444,7 +2494,7 @@ sealed class MainForm : Form
 
             case 2: // Window
                 if (cbWindow.SelectedIndex < 0 || cbWindow.SelectedIndex >= windows.Count)
-                { lblStatus.Text = "No window selected. Open Capture source and pick one."; return null; }
+                { lblStatus.Text = L.T("No window selected. Open Capture source and pick one."); return null; }
                 var win = windows[cbWindow.SelectedIndex];
                 src = new WindowRecordingSource(win.Handle);
                 if (GetWindowRect(win.Handle, out var r) && r.R > r.L && r.B > r.T)
@@ -2534,7 +2584,7 @@ sealed class MainForm : Form
         {
             if (recording) SetUiRecording(false);
             CleanupRecorder();
-            lblStatus.Text = "Could not start recording.";
+            lblStatus.Text = L.T("Could not start recording.");
             Program.Report("ScreenRec could not start recording", ex);
         }
     }
@@ -2556,15 +2606,15 @@ sealed class MainForm : Form
         stopCapture = () => engine.Stop();
         engine.OnRecordingComplete += (_, e) => BeginInvoke(() =>
         {
-            lblStatus.Text = "Saved: " + Path.GetFileName(e.FilePath);
+            lblStatus.Text = L.T("Saved:") + " " + Path.GetFileName(e.FilePath);
             CleanupRecorder();
             UpdateFreeSpace();
-            tray.ShowBalloonTip(2000, "ScreenRec", "Saved: " + Path.GetFileName(e.FilePath), ToolTipIcon.Info);
+            tray.ShowBalloonTip(2000, "ScreenRec", L.T("Saved:") + " " + Path.GetFileName(e.FilePath), ToolTipIcon.Info);
         });
         engine.OnRecordingFailed += (_, e) => BeginInvoke(() =>
         {
             SetUiRecording(false);
-            lblStatus.Text = "Error: " + e.Error + (cbCodec.SelectedIndex == 1 ? " (try H.264 instead)" : "");
+            lblStatus.Text = L.T("Error:") + " " + e.Error + (cbCodec.SelectedIndex == 1 ? " (try H.264 instead)" : "");
             CleanupRecorder();
             RestoreFromTray();
         });
@@ -2586,15 +2636,15 @@ sealed class MainForm : Form
     void Stop()
     {
         SetUiRecording(false);
-        lblStatus.Text = "Saving file...";
+        lblStatus.Text = L.T("Saving file...");
         try { stopCapture?.Invoke(); }
-        catch (Exception ex) { lblStatus.Text = "Error: " + ex.Message; CleanupRecorder(); }
+        catch (Exception ex) { lblStatus.Text = L.T("Error:") + " " + ex.Message; CleanupRecorder(); }
         RestoreFromTray();
     }
 
     void UpdateRecordingClock()
     {
-        tRec.Subtitle = $"{sw.Elapsed:hh\\:mm\\:ss}  •  Press F9 to stop";
+        tRec.Subtitle = $"{sw.Elapsed:hh\\:mm\\:ss}  •  " + L.T("Press F9 to stop");
     }
 
     void SyncRecordingClock()
@@ -2611,8 +2661,8 @@ sealed class MainForm : Form
         tSource.Enabled = tSettings.Enabled = !on;
         if (on)
         {
-            tRec.Title = "Stop recording";
-            lblStatus.Text = "Recording...";
+            tRec.Title = L.T("Stop recording");
+            lblStatus.Text = L.T("Recording...");
             tRec.Glyph = "\uE15B";
         }
         else

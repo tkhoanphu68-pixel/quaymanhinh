@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <featureUpdate schemaVersion="1">
-  <title>A faster, cleaner ScreenRec</title>
-  <description>Faster interface motion, a more spacious update page and reliable release checks without the REST API.</description>
+  <title>ScreenRec 3.1 — Your language</title>
+  <description>46 languages, language selection on install and update, a new Language setting, and smoother motion.</description>
   <primary label="Download and install" action="install" />
   <secondary label="Release notes" action="details" />
 </featureUpdate>

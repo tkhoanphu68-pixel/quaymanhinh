@@ -14,7 +14,7 @@
     <TieredPGO>false</TieredPGO>
     <TieredCompilation>true</TieredCompilation>
     <AssemblyName>ScreenRec</AssemblyName>
-    <Version>3.0.0</Version>
+    <Version>3.1.0</Version>
     <Company>FluxCM</Company><Authors>Nguyen Khoi Nguyen</Authors><Product>ScreenRec</Product>
     <Copyright>Copyright © 2026 Nguyen Khoi Nguyen (FluxCM)</Copyright>
     <ApplicationIcon>ScreenRec.ico</ApplicationIcon>
@@ -29,6 +29,7 @@
 
   <ItemGroup>
     <None Update="ScreenRec-Diagnose.cmd" CopyToPublishDirectory="PreserveNewest" />
+    <EmbeddedResource Include="Localization/*.txt" LogicalName="ScreenRec.Localization.%(Filename)%(Extension)" />
     <EmbeddedResource Include="Assets/UpdateIconWhite.png" LogicalName="ScreenRec.UpdateIconWhite.png" />
     <EmbeddedResource Include="Assets/UpdateIconBlack.png" LogicalName="ScreenRec.UpdateIconBlack.png" />
     <PackageReference Include="ScreenRecorderLib" Version="6.6.0" />

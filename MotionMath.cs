@@ -4,8 +4,8 @@ using System.Drawing;
 // Time-based curves from the approved demos. Independent of WinForms/paint.
 internal static class MotionMath
 {
-    public const int PulseMs = 1040, PressMs = 55, ReleaseMs = 130, PageMs = 224, ExitMs = 56;
-    public const int PulseFrames = 64;
+    public const int PulseMs = 1500, PressMs = 55, ReleaseMs = 130, PageMs = 1500, ExitMs = 110;
+    public const int PulseFrames = 96;
 
     // Two opaque mattes: black contains premultiplied RGB, white adds
     // (1-alpha). Max channel coverage also tolerates GDI ClearType edges.
@@ -23,9 +23,9 @@ internal static class MotionMath
 
     public static (double radius, double peak, double sigma, double alpha) Pulse(double t)
     {
-        double ex = Smooth(.065, 1, t);
-        return (.60 + .90 * ex, .53 * Smooth(.14, .90, t), .39 - .085 * ex,
-            .17 * Smooth(0, .07, t) * (1 - Smooth(.20, 1, t)));
+        double ex = 1 - Math.Pow(1 - Math.Clamp((t - .045) / .955, 0, 1), 4.6);
+        return (.60 + .90 * ex, .53 * Smooth(.11, .46, t), .39 - .085 * ex,
+            .17 * Smooth(0, .055, t) * (1 - Smooth(.13, 1, t)));
     }
 
     public static double Profile(double u, double peak, double sigma) =>
@@ -54,8 +54,8 @@ internal static class MotionMath
     {
         t = Math.Clamp(t, 0, 1);
         double remain = 1 - t;
-        double size = 1 - remain * remain * remain;
-        double fade = 1 - Math.Pow(remain, 2.6);
+        double size = 1 - Math.Pow(remain, 7.5);
+        double fade = 1 - Math.Pow(remain, 10);
         double old = 1 - Math.Min(1, t * PageMs / ExitMs);
         return ((float)(.946 + .054 * size), (float)fade, (float)(old * old));
     }

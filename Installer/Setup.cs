@@ -29,6 +29,7 @@ namespace ScreenRecSetup
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.AddMessageFilter(new RevealFilter());
+            L.Use(L.SavedOrSystem());
 
             string mode = args.Length > 0 ? args[0].ToLowerInvariant() : "";
 
@@ -56,7 +57,33 @@ namespace ScreenRecSetup
             }
 
             Program.Auto = mode == "/update";
+            // Explicit selection on every fresh install and update, with the
+            // previously chosen language already highlighted. Cancel is inert.
+            using (var picker = new LanguagePicker(L.Current, true))
+            {
+                if (picker.ShowDialog() != DialogResult.OK)
+                {
+                    if (Auto) ReopenAfterCancelledUpdate();
+                    return;
+                }
+                L.Use(picker.SelectedCode);
+            }
             Application.Run(new SetupForm(Mode.Install, null));
+        }
+
+        static void ReopenAfterCancelledUpdate()
+        {
+            try
+            {
+                using (var k = Registry.CurrentUser.OpenSubKey(UninstallKey))
+                {
+                    var dir = k == null ? null : k.GetValue("InstallLocation") as string;
+                    if (string.IsNullOrWhiteSpace(dir)) return;
+                    string exe = Path.Combine(dir, "ScreenRec.exe");
+                    if (File.Exists(exe)) Process.Start(new ProcessStartInfo(exe, "--skip-auto-update") { WorkingDirectory = dir });
+                }
+            }
+            catch { }
         }
     }
 
@@ -487,7 +514,7 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
 
             var close = new RevealButton
             {
-                Text = "Close", Font = new Font("Segoe UI", 11f),
+                Text = L.T("Close"), Font = new Font("Segoe UI", 11f),
                 HoverColor = Color.FromArgb(20, 20, 20), PressColor = Color.FromArgb(40, 40, 40)
             };
             close.SetBounds(Dpi.P(540 - 24 - 114), Dpi.P(380 - 24 - 43), Dpi.P(114), Dpi.P(43));
@@ -509,7 +536,7 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            TextRenderer.DrawText(e.Graphics, "Terms and license", new Font("Segoe UI Light", 16f),
+            TextRenderer.DrawText(e.Graphics, L.T("Terms and license"), new Font("Segoe UI Light", 16f),
                 new Rectangle(Dpi.P(24), Dpi.P(14), Dpi.P(400), Dpi.P(40)), Color.White,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
             base.OnPaint(e);
@@ -562,6 +589,7 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
         Page pFirst, pTerms, pProgress, pDone, pConfirm;
         RevealButton btnExitProgress;
         bool working;
+        bool languageSaved = true;
         int lastReported = -1;
         readonly Timer waitBar = new Timer { Interval = 60 };
         Page afterBar;
@@ -573,7 +601,7 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
             defaultDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "ScreenRec");
             installDir = mode == Mode.Uninstall ? uninstallDir : (ExistingDir() ?? defaultDir);
 
-            Text = "ScreenRec Installer";
+            Text = L.T("ScreenRec Installer");
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Color.Black;
@@ -602,7 +630,13 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
             slide.Tick += SlideTick;
             waitBar.Tick += delegate
             {
-                if (bar.Shown >= 99.5f) { waitBar.Stop(); working = false; ShowPage(afterBar); }
+                if (bar.Shown >= 99.5f)
+                {
+                    waitBar.Stop(); working = false; ShowPage(afterBar);
+                    if (mode == Mode.Install && !languageSaved)
+                        MessageBox.Show(this, L.T("Error:") + " language.txt", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    if (mode == Mode.Install && Program.Auto) Close();
+                }
             };
 
             Activated += (_, _) => Reveal.Refresh();
@@ -631,7 +665,7 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
             var l = new Label
             {
                 Text = text, ForeColor = Color.White, BackColor = Color.Transparent, Font = bodyFont,
-                AutoSize = false, TextAlign = ContentAlignment.MiddleLeft, UseMnemonic = false
+                AutoSize = false, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft, UseMnemonic = false
             };
             At(l, p, x, (int)Math.Round(cy - h / 2.0), w, h);
             return l;
@@ -654,8 +688,8 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
             // Page 1: welcome + location
             pFirst = NewPage();
             string old = InstalledVersion();
-            AddLabel(pFirst, old == null ? "Welcome to ScreenRec Installer" : "Update ScreenRec " + old + "  \u2192  " + Program.Num + " Re", 97, 86, 420);
-            AddLabel(pFirst, "Installation location:", 97, 136, 140, 24);
+            AddLabel(pFirst, old == null ? L.T("Welcome to ScreenRec Installer") : L.T("Update") + " ScreenRec " + old + "  \u2192  " + Program.Num + " Re", 97, 86, 420);
+            AddLabel(pFirst, L.T("Installation location:"), 97, 136, 140, 24);
             pathBox = new PathBox { Font = new Font("Segoe UI", 9f), Text = installDir };
             At(pathBox, pFirst, 238, 124, 274, 24);
             pathBox.Enabled = old == null;
@@ -664,7 +698,7 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
                 var list = new List<string> { defaultDir };
                 string ex = ExistingDir();
                 if (ex != null && !string.Equals(ex, defaultDir, StringComparison.OrdinalIgnoreCase)) list.Add(ex);
-                list.Add("Browse...");
+                list.Add(L.T("Browse..."));
                 return list;
             };
             pathBox.ItemChosen += delegate (int i)
@@ -672,7 +706,7 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
                 var list = pathBox.ItemsProvider();
                 if (i == list.Count - 1)
                 {
-                    using (var d = new FolderBrowserDialog { Description = "Choose where to install ScreenRec" })
+                    using (var d = new FolderBrowserDialog { Description = L.T("Choose where to install ScreenRec") })
                     {
                         if (d.ShowDialog(this) == DialogResult.OK)
                         {
@@ -684,9 +718,9 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
                 }
                 else pathBox.Text = list[i];
             };
-            hint1 = AddLabel(pFirst, "Click \u201Cnext\u201D to begin the installer", 97, 188, 360);
-            var next1 = AddButton(pFirst, old == null ? "Next" : "Update", 464);
-            if (old != null) hint1.Text = "Your settings and videos are kept.";
+            hint1 = AddLabel(pFirst, L.T("Click \u201Cnext\u201D to begin the installer"), 97, 188, 360);
+            var next1 = AddButton(pFirst, old == null ? L.T("Next") : L.T("Update"), 464);
+            if (old != null) hint1.Text = L.T("Your settings and videos are kept.");
             next1.Click += delegate
             {
                 string p = (pathBox.Text ?? "").Trim();
@@ -694,12 +728,12 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
                 try { ok = p.Length > 3 && Path.IsPathRooted(p) && Path.GetFullPath(p).Length > 3; } catch { }
                 if (!ok)
                 {
-                    hint1.Text = "Please choose a valid folder.";
+                    hint1.Text = L.T("Please choose a valid folder.");
                     hint1.ForeColor = Color.FromArgb(255, 130, 130);
                     return;
                 }
                 installDir = Path.GetFullPath(p);
-                hint1.Text = "Click \u201Cnext\u201D to begin the installer";
+                hint1.Text = L.T("Click \u201Cnext\u201D to begin the installer");
                 hint1.ForeColor = Color.White;
                 if (old != null) StartInstall(); else ShowPage(pTerms);
             };
@@ -708,36 +742,36 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
             pTerms = NewPage();
             chkAgree = new CheckBoxEx();
             At(chkAgree, pTerms, 104, 88, 22, 22);
-            var agree = AddLabel(pTerms, "I have read, understood, and agreed to the software's terms and license.", 153, 99, 360, 40);
+            var agree = AddLabel(pTerms, L.T("I have read, understood, and agreed to the software's terms and license."), 153, 99, 360, 40);
             agree.Cursor = Cursors.Hand;
             agree.Click += delegate { chkAgree.Checked = !chkAgree.Checked; };
-            var link = AddLabel(pTerms, "You can read the terms and license here.", 153, 137.5, 300, 24);
+            var link = AddLabel(pTerms, L.T("You can read the terms and license here."), 153, 137.5, 300, 24);
             link.Font = new Font(bodyFont, FontStyle.Underline);
             link.Cursor = Cursors.Hand;
             link.Click += delegate { using (var t = new TermsForm()) t.ShowDialog(this); };
-            AddLabel(pTerms, "Click \u201Cnext\u201D to begin the installer", 97, 188, 228);
-            AddButton(pTerms, "Back", 331).Click += delegate { ShowPage(pFirst); };
-            btnNext2 = AddButton(pTerms, "Next", 464);
+            AddLabel(pTerms, L.T("Click \u201Cnext\u201D to begin the installer"), 97, 188, 228);
+            AddButton(pTerms, L.T("Back"), 331).Click += delegate { ShowPage(pFirst); };
+            btnNext2 = AddButton(pTerms, L.T("Next"), 464);
             btnNext2.Enabled = false;
             chkAgree.CheckedChanged += delegate { btnNext2.Enabled = chkAgree.Checked; };
             btnNext2.Click += delegate { StartInstall(); };
 
             // Page 3: progress
             pProgress = NewPage();
-            BuildProgress(pProgress, "Installing...");
-            btnBack3 = AddButton(pProgress, "Next", 464);
+            BuildProgress(pProgress, L.T("Installing..."));
+            btnBack3 = AddButton(pProgress, L.T("Next"), 464);
             btnBack3.Enabled = false;
             btnBack3.Click += delegate { ShowPage(pFirst); };
 
             // Page 4: done
             pDone = NewPage();
-            AddLabel(pDone, "Thank you for trusting, downloading, and using the ScreenRec.", 97, 96, 365, 38);
+            AddLabel(pDone, L.T("Thank you for trusting, downloading, and using the ScreenRec."), 97, 96, 365, 38);
             chkOpen = new CheckBoxEx { Checked = true };
             At(chkOpen, pDone, 98, 131, 22, 22);
-            var open = AddLabel(pDone, "Open after exiting the installer", 136, 142, 320);
+            var open = AddLabel(pDone, L.T("Open after exiting the installer"), 136, 142, 320);
             open.Cursor = Cursors.Hand;
             open.Click += delegate { chkOpen.Checked = !chkOpen.Checked; };
-            var exit4 = AddButton(pDone, "Exit", 464);
+            var exit4 = AddButton(pDone, L.T("Exit"), 464);
             exit4.Click += delegate { Close(); };
         }
 
@@ -766,9 +800,9 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
         {
             working = true;
             btnBack3.Enabled = false;
-            btnBack3.Text = "Next";
+            btnBack3.Text = L.T("Next");
             lblStatus.ForeColor = Color.White;
-            lblStatus.Text = "Installing...";
+            lblStatus.Text = L.T("Installing...");
             lastReported = -1;
             ShowPage(pProgress);
 
@@ -778,7 +812,8 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
                 try
                 {
                     DoInstall(dir);
-                    BeginInvoke((Action)delegate { afterBar = pDone; waitBar.Start(); if (Program.Auto) Close(); });
+                    languageSaved = L.Save(L.Current);
+                    BeginInvoke((Action)delegate { afterBar = pDone; waitBar.Start(); });
                 }
                 catch (Exception ex)
                 {
@@ -788,8 +823,8 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
                         working = false;
                         bar.Value = 0;
                         lblStatus.ForeColor = Color.FromArgb(255, 130, 130);
-                        lblStatus.Text = "Error: " + msg;
-                        btnBack3.Text = "Back";
+                        lblStatus.Text = L.T("Error:") + " " + msg;
+                        btnBack3.Text = L.T("Back");
                         btnBack3.Enabled = true;
                     });
                 }
@@ -904,28 +939,28 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
         void BuildUninstall()
         {
             pFirst = NewPage();
-            AddLabel(pFirst, "Welcome to ScreenRec Installer", 97, 111, 420);
-            AddLabel(pFirst, "Click \u201Cnext\u201D to begin the installer", 97, 143.5, 360);
-            var next = AddButton(pFirst, "Next", 464);
+            AddLabel(pFirst, L.T("Welcome to ScreenRec Installer"), 97, 111, 420);
+            AddLabel(pFirst, L.T("Click \u201Cnext\u201D to begin the installer"), 97, 143.5, 360);
+            var next = AddButton(pFirst, L.T("Next"), 464);
             next.Click += delegate { ShowPage(pConfirm); };
 
             pConfirm = NewPage();
-            AddLabel(pConfirm, "Are you sure you want to uninstall?", 97, 89, 380);
-            AddButton(pConfirm, "Back", 210).Click += delegate { ShowPage(pFirst); };
-            var yes = AddButton(pConfirm, "Yes", 331);
-            var exit2 = AddButton(pConfirm, "Exit", 464);
+            AddLabel(pConfirm, L.T("Are you sure you want to uninstall?"), 97, 89, 380);
+            AddButton(pConfirm, L.T("Back"), 210).Click += delegate { ShowPage(pFirst); };
+            var yes = AddButton(pConfirm, L.T("Yes"), 331);
+            var exit2 = AddButton(pConfirm, L.T("Exit"), 464);
             exit2.Click += delegate { Close(); };
             yes.Click += delegate { StartUninstall(); };
 
             pProgress = NewPage();
-            BuildProgress(pProgress, "Uninstalling...");
-            btnExitProgress = AddButton(pProgress, "Exit", 464);
+            BuildProgress(pProgress, L.T("Uninstalling..."));
+            btnExitProgress = AddButton(pProgress, L.T("Exit"), 464);
             btnExitProgress.Enabled = false;
             btnExitProgress.Click += delegate { Close(); };
 
             pDone = NewPage();
-            AddLabel(pDone, "The application has been successfully uninstalled!", 97, 92, 460, 24);
-            var exit4 = AddButton(pDone, "Exit", 464);
+            AddLabel(pDone, L.T("The application has been successfully uninstalled!"), 97, 92, 460, 24);
+            var exit4 = AddButton(pDone, L.T("Exit"), 464);
             exit4.Click += delegate { Close(); };
         }
 
@@ -949,7 +984,7 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
                     {
                         working = false;
                         lblStatus.ForeColor = Color.FromArgb(255, 130, 130);
-                        lblStatus.Text = "Error: " + msg;
+                        lblStatus.Text = L.T("Error:") + " " + msg;
                         btnExitProgress.Enabled = true;
                     });
                 }
@@ -1183,7 +1218,7 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
                 g.DrawImage(logo, Dpi.R(0, 0, 80, 80));
             }
             const TextFormatFlags F = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine;
-            TextRenderer.DrawText(g, "ScreenRec Installer", titleFont, Dpi.R(98, 21, 380, 36), Color.White, F);
+            TextRenderer.DrawText(g, L.T("ScreenRec Installer"), titleFont, Dpi.R(98, 21, 380, 36), Color.White, F);
             TextRenderer.DrawText(g, Program.Ver, verFont, Dpi.R(15, 200, 120, 16), Color.FromArgb(133, 133, 133), F);
         }
     }
