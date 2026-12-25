@@ -17,9 +17,13 @@ jobs:
         shell: pwsh
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          $last = gh release list --limit 1000 --json tagName -q ".[].tagName" | ForEach-Object { [int]($_ -split '\.')[-1] } | Measure-Object -Maximum
-          $n = if ($last.Count) { $last.Maximum + 1 } else { 0 }
-          "VER=$((Get-Content VERSION).Trim()).$n" >> $env:GITHUB_ENV
+          $series = (Get-Content VERSION -Raw).Trim()
+          $pattern = '^v?' + [regex]::Escape($series) + '\.([0-9]+)$'
+          $tags = gh release list --limit 1000 --json tagName -q ".[].tagName"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not read existing release versions.' }
+          $patches = @($tags | ForEach-Object { if ($_ -match $pattern) { [int]$Matches[1] } })
+          $n = if ($patches.Count) { ($patches | Measure-Object -Maximum).Maximum + 1 } else { 0 }
+          "VER=$series.$n" >> $env:GITHUB_ENV
       - run: dotnet publish ScreenRec.csproj -c Release -r win-x64 -p:Platform=x64 --self-contained true -p:Version=${{ env.VER }} -o app
       - run: dotnet build Installer/Installer.csproj -c Release -p:Version=${{ env.VER }} -o setup
       - name: Include native x64 runtime for ScreenRecorderLib
