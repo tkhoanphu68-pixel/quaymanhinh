@@ -1919,6 +1919,8 @@ sealed class MainForm : Form
     void FinishPageMotion()
     {
         pageMotion.Stop();
+        if (currentPage != home)
+            foreach (var tile in new[] { tRec, tSource, tVideos, tSettings }) tile.CancelMotion();
         foreach (var p in new[] { home, pageSource, pageSettings }) p.Visible = p == currentPage;
         currentPage?.Invalidate(true); // do not leave pixels from the scaled snapshot
         if (Visible && !IsDisposed) Reveal.Refresh();
@@ -1963,6 +1965,9 @@ sealed class MainForm : Form
             newImage = PageTransition.CapturePage(target, Theme.BlurOn);
             pageMotion.Start(oldImage, newImage, target.Bounds);
             oldImage = null; newImage = null; // ownership transferred to overlay
+            // Hiding a parent panel does not raise the tiles' OnVisibleChanged,
+            // so close their press layers here or they stay on top of the next page.
+            foreach (var tile in new[] { tRec, tSource, tVideos, tSettings }) tile.CancelMotion();
             foreach (var p in new[] { home, pageSource, pageSettings }) p.Visible = false;
             return;
         }

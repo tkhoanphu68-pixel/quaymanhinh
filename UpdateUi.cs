@@ -45,10 +45,7 @@ internal sealed class UpdateStatusDisplay : Control
     {
         var g = e.Graphics;
         Theme.FillBg(g, ClientRectangle, Theme.Bg);
-        Color face = Theme.Mix(Color.FromArgb(43, 43, 46), Theme.Accent, .34);
-        using (var brush = new SolidBrush(face)) g.FillRectangle(brush, 0, 4, 64, 64);
-        bool light = .2126 * face.R + .7152 * face.G + .0722 * face.B > 145;
-        var icon = light ? black : white;
+        var icon = white;
         if (icon != null)
         {
             var old = g.InterpolationMode; g.InterpolationMode = InterpolationMode.HighQualityBilinear;
