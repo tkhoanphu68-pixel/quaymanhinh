@@ -12,6 +12,7 @@ static class Reveal
     sealed class Light
     {
         public int Radius;
+        public bool ShareWhenHovered;
         public Point? Center;
     }
 
@@ -56,9 +57,9 @@ static class Reveal
     [DllImport("user32.dll")]
     static extern IntPtr WindowFromPoint(Point point);
 
-    public static void Register(Control c, int radius)
+    public static void Register(Control c, int radius, bool shareWhenHovered = false)
     {
-        items.Add(c, new Light { Radius = radius });
+        items.Add(c, new Light { Radius = radius, ShareWhenHovered = shareWhenHovered });
         c.Disposed += (s, e) =>
         {
             items.Remove(c);
@@ -134,15 +135,19 @@ static class Reveal
     static void Update(Point screen, Control hit)
     {
         var form = hit?.FindForm();
-        // Over a Reveal control the light belongs exclusively to that control.
-        // In the gaps each nearby border receives the same light in local coordinates.
-        bool exclusive = hit != null && items.ContainsKey(hit);
+        // Only the large home tiles opt into sharing while hovered.
+        // All other registered controls retain 2.0's exclusive hover:
+        // nearby borders receive light only when the cursor is in a gap.
+        Light hitLight = null;
+        bool overControl = hit != null && items.TryGetValue(hit, out hitLight);
         foreach (var pair in items)
         {
             var c = pair.Key;
             var light = pair.Value;
             Point? next = null;
-            if (form != null && (!exclusive || c == hit) && c.IsHandleCreated &&
+            bool receivesLight = !overControl || c == hit ||
+                (hitLight.ShareWhenHovered && light.ShareWhenHovered);
+            if (form != null && receivesLight && c.IsHandleCreated &&
                 c.Visible && c.Enabled && c.FindForm() == form)
             {
                 var local = c.PointToClient(screen);
@@ -155,6 +160,44 @@ static class Reveal
             light.Center = next;
             if (c.IsHandleCreated && c.Visible) Repaint(c, before, next, light.Radius);
         }
+    }
+
+    // Deterministic smoke-test of the same update path used by the cursor.
+    internal static void VerifyCrossTile(Control first, Control adjacent)
+    {
+        try
+        {
+            Point inside = first.PointToScreen(new Point(first.Width - 8, first.Height / 2));
+            Update(inside, first);
+            if (!Center(first).HasValue || !first.ClientRectangle.Contains(Center(first).Value) ||
+                !Center(adjacent).HasValue || adjacent.ClientRectangle.Contains(Center(adjacent).Value))
+                throw new InvalidOperationException("Reveal did not reach the adjacent tile from inside the hovered tile.");
+
+            Point far = first.PointToScreen(new Point(8, first.Height / 2));
+            Update(far, first);
+            if (!Center(first).HasValue || Center(adjacent).HasValue)
+                throw new InvalidOperationException("Reveal lit a tile outside the light radius.");
+
+            Point gap = first.PointToScreen(new Point(first.Width + 8, first.Height / 2));
+            Update(gap, first.Parent);
+            if (!Center(first).HasValue || !Center(adjacent).HasValue)
+                throw new InvalidOperationException("Reveal did not reach both tiles from the gap.");
+        }
+        finally { Clear(); }
+    }
+
+    // Small controls must not inherit cross-tile hover.
+    internal static void VerifyExclusiveHover(Control first, Control adjacent)
+    {
+        try
+        {
+            Point inside = first.PointToScreen(new Point(first.Width - 8, first.Height / 2));
+            Update(inside, first);
+            if (!Center(first).HasValue || !first.ClientRectangle.Contains(Center(first).Value) ||
+                Center(adjacent).HasValue)
+                throw new InvalidOperationException("A small control shared its hover light with a neighbor.");
+        }
+        finally { Clear(); }
     }
 
     static bool Near(Rectangle r, Point p, int radius)

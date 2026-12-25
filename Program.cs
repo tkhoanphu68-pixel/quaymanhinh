@@ -138,6 +138,7 @@ static class Theme
     public static readonly Color Frame   = Color.FromArgb(64, 64, 64);
     public static Color Accent = Color.FromArgb(222, 38, 72);
     public static bool BlurOn;
+    public static bool MicaActive;
 
     public static Color Shade(Color c, double f) =>
         Color.FromArgb(c.A, (int)(c.R * f), (int)(c.G * f), (int)(c.B * f));
@@ -180,6 +181,12 @@ sealed class Surface : Panel
         DoubleBuffered = true;
         SetStyle(ControlStyles.ResizeRedraw, true);
     }
+
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        if (Theme.MicaActive) Theme.FillBg(e.Graphics, e.ClipRectangle, Color.Black);
+        else base.OnPaintBackground(e);
+    }
 }
 
 // ======================= Animation clock (Windows 10 easing) =======================
@@ -190,6 +197,7 @@ static class Anim
         public object Key;
         public Stopwatch Watch = Stopwatch.StartNew();
         public int Delay, Duration;
+        public bool Linear;
         public Action<double> Step;
     }
 
@@ -203,11 +211,11 @@ static class Anim
     }
 
     // step receives 0..1 (decelerate curve). A new job with the same key replaces the old one.
-    public static void Run(object key, int durationMs, Action<double> step, int delayMs = 0)
+    public static void Run(object key, int durationMs, Action<double> step, int delayMs = 0, bool linear = false)
     {
         jobs.RemoveAll(j => j.Key.Equals(key));
         step(0);
-        jobs.Add(new Job { Key = key, Duration = durationMs, Delay = delayMs, Step = step });
+        jobs.Add(new Job { Key = key, Duration = durationMs, Delay = delayMs, Step = step, Linear = linear });
         if (timer == null)
         {
             timer = new System.Windows.Forms.Timer { Interval = 15 };
@@ -224,7 +232,7 @@ static class Anim
             double t = (j.Watch.ElapsedMilliseconds - j.Delay) / (double)j.Duration;
             if (t < 0) continue;
             if (t >= 1) { jobs.Remove(j); j.Step(1); }
-            else j.Step(1 - Math.Pow(1 - t, 4));
+            else j.Step(j.Linear ? t : 1 - Math.Pow(1 - t, 4));
         }
         if (jobs.Count == 0) timer.Stop();
     }
@@ -241,6 +249,11 @@ sealed class Tile : Control
     const int Radius = 140;
     bool filled;
     double hover, press;   // animated 0..1
+    Point pressPoint;
+    long pressStarted;
+    int pulseFrame = -1;
+    Bitmap contentCache;
+    (string glyph, string title, string sub, Size size, Color icon, Color label, Color subtitle) contentKey;
 
     public string Glyph    { get => glyph;    set { glyph = value;    Invalidate(); } }
     public string Title    { get => title;    set { title = value;    Invalidate(); } }
@@ -252,7 +265,7 @@ sealed class Tile : Control
         SetStyle(ControlStyles.Opaque | ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                  ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         Cursor = Cursors.Hand;
-        Reveal.Register(this, Radius);
+        Reveal.Register(this, Radius, shareWhenHovered: true);
     }
 
     void StartHover()
@@ -279,73 +292,166 @@ sealed class Tile : Control
         Anim.Run((this, "press"), ms, t =>
         {
             double next = from + (to - from) * t;
-            bool changed = Math.Round(press * 5) != Math.Round(next * 5) || (press > 0.5) != (next > 0.5);
+            if (Math.Abs(next - press) < .015 && t < 1) return;
             press = next;
-            if (changed) Invalidate();
+            Invalidate();
         });
     }
 
+    void SetPulseFrame(int next)
+    {
+        if (pulseFrame == next) return;
+        var before = TilePulse.Bounds(pressPoint, Height, pulseFrame);
+        pulseFrame = next;
+        var after = TilePulse.Bounds(pressPoint, Height, pulseFrame);
+        var dirty = before.IsEmpty ? after : after.IsEmpty ? before : Rectangle.Union(before, after);
+        dirty.Intersect(ClientRectangle);
+        if (!dirty.IsEmpty) Invalidate(dirty);
+    }
+
+    void BeginPress(Point p)
+    {
+        SetPulseFrame(-1);
+        pressPoint = p;
+        pressStarted = Environment.TickCount64;
+        Anim.Cancel((this, "release"));
+        press = Math.Max(press, .20); // even a fast click has a visible initial response
+        Invalidate();
+        AnimatePress(1, MotionMath.PressMs);
+        Anim.Run((this, "pulse"), MotionMath.PulseMs, t =>
+        {
+            SetPulseFrame(t >= 1 ? -1 : Math.Min(MotionMath.PulseFrames - 2,
+                (int)(t * (MotionMath.PulseFrames - 1))));
+        }, linear: true);
+    }
+
+    void ReleasePress()
+    {
+        if (press <= 0) return;
+        int wait = (int)Math.Max(0, MotionMath.PressMs - (Environment.TickCount64 - pressStarted));
+        if (wait == 0) AnimatePress(0, MotionMath.ReleaseMs);
+        else Anim.Run((this, "release"), 1, t =>
+        {
+            if (t >= 1) AnimatePress(0, MotionMath.ReleaseMs);
+        }, delayMs: wait, linear: true);
+    }
+
+    void ResetPress()
+    {
+        Anim.Cancel((this, "release"));
+        Anim.Cancel((this, "press"));
+        Anim.Cancel((this, "pulse"));
+        press = 0;
+        pulseFrame = -1;
+    }
+
     protected override void OnMouseEnter(EventArgs e) { StartHover(); base.OnMouseEnter(e); }
-    protected override void OnMouseLeave(EventArgs e) { EndHover(); if (press > 0) AnimatePress(0, 200); base.OnMouseLeave(e); }
-    protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) AnimatePress(1, 110); base.OnMouseDown(e); }
-    protected override void OnMouseUp(MouseEventArgs e) { if (press > 0) AnimatePress(0, 260); base.OnMouseUp(e); }
-    protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
+    protected override void OnMouseLeave(EventArgs e) { EndHover(); if (press > 0 && !Capture) ReleasePress(); base.OnMouseLeave(e); }
+    protected override void OnMouseDown(MouseEventArgs e) { if (Enabled && e.Button == MouseButtons.Left) BeginPress(e.Location); base.OnMouseDown(e); }
+    protected override void OnMouseUp(MouseEventArgs e) { if (e.Button == MouseButtons.Left) ReleasePress(); base.OnMouseUp(e); }
+    protected override void OnMouseCaptureChanged(EventArgs e) { if (!Capture && press > 0) ReleasePress(); base.OnMouseCaptureChanged(e); }
+    protected override void OnEnabledChanged(EventArgs e) { if (!Enabled) ResetPress(); Invalidate(); base.OnEnabledChanged(e); }
     protected override void OnVisibleChanged(EventArgs e)
     {
         if (!Visible)
         {
             EndHover();
-            Anim.Cancel((this, "press"));
-            press = 0;
+            ResetPress();
         }
         base.OnVisibleChanged(e);
+    }
+
+    void PaintContents(Graphics g, Color iconCol, Color titleCol, Color subCol)
+    {
+        const TextFormatFlags F = TextFormatFlags.NoPadding | TextFormatFlags.Left | TextFormatFlags.Top;
+        int x = 20, y = 22;
+        TextRenderer.DrawText(g, glyph, IconFont, new Rectangle(x, y, 60, 56), iconCol, F);
+        TextRenderer.DrawText(g, title, TitleFont, new Rectangle(x + 70, y, Width - 104, 30), titleCol,
+            F | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+        TextRenderer.DrawText(g, subtitle, SubFont, new Rectangle(x + 70, y + 32, Width - 104, Height - 64), subCol,
+            F | TextFormatFlags.WordBreak);
+    }
+
+    Bitmap ContentLayer(Color iconCol, Color titleCol, Color subCol)
+    {
+        var key = (glyph, title, subtitle, Size, iconCol, titleCol, subCol);
+        if (contentCache != null && contentKey == key) return contentCache;
+        contentCache?.Dispose(); contentCache = null;
+        contentCache = TilePulse.ContentTexture(Size,
+            g => PaintContents(g, Color.White, Color.White, Color.White), iconCol, titleCol, subCol);
+        contentKey = key;
+        return contentCache;
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
         bool on = Enabled;
-
-        int inset = (int)Math.Round(press * 5);              // the tile sinks when pressed
-        var face = Rectangle.Inflate(ClientRectangle, -inset, -inset);
-
+        var face = ClientRectangle;
         Color back = filled ? Theme.Shade(Theme.Accent, 0.76) : Theme.Bg;
-        if (!filled && press > 0.5) back = Color.FromArgb(24, 24, 24);
-        if (inset != 0) Theme.FillBg(g, ClientRectangle, Theme.Bg);
         Theme.FillBg(g, face, back);
 
-        if (on && Reveal.Center(this) is Point p)
+        if (on && Reveal.Center(this) is Point p && ClientRectangle.Contains(p) && hover > 0.02)
+            Reveal.FillGlow(g, p, Radius, filled ? 55 : 36, hover);
+
+        // Press pulse is separate from hover and stays anchored at mouse-down.
+        if (on && pulseFrame >= 0) TilePulse.Draw(g, pressPoint, Height, pulseFrame);
+
+        // The edge never shrinks or tilts, even while the content is pressed.
+        if (on && Reveal.Center(this) is Point borderPoint)
         {
-            bool inside = ClientRectangle.Contains(p);
-            if (inside && hover > 0.02)
-            {
-                if (inset == 0) Reveal.FillGlow(g, p, Radius, filled ? 55 : 36, hover);
-                else
-                {
-                    var state = g.Save();
-                    g.IntersectClip(face);
-                    Reveal.FillGlow(g, p, Radius, filled ? 55 : 36, hover);
-                    g.Restore(state);
-                }
-            }
+            bool inside = ClientRectangle.Contains(borderPoint);
             int alpha = inside ? (filled ? 170 : 200) : 125;
-            Reveal.BorderGlow(g, face, p, Radius, alpha, inside ? 2 : 1);
+            Reveal.BorderGlow(g, face, borderPoint, Radius, alpha, inside ? 2 : 1);
         }
 
-        // A narrow invalidated edge cannot touch the icon or the labels.
         if (!e.ClipRectangle.IntersectsWith(Rectangle.Inflate(ClientRectangle, -2, -2))) return;
-        Color iconCol  = !on ? Color.FromArgb(90, 90, 90) : (filled ? Color.White : Theme.Accent);
+        Color iconCol = !on ? Color.FromArgb(90, 90, 90) : (filled ? Color.White : Theme.Accent);
         Color titleCol = !on ? Color.FromArgb(110, 110, 110) : Color.White;
-        Color subCol   = !on ? Color.FromArgb(90, 90, 90) : (filled ? Color.FromArgb(245, 215, 220) : Theme.SubText);
+        Color subCol = !on ? Color.FromArgb(90, 90, 90) : (filled ? Color.FromArgb(245, 215, 220) : Theme.SubText);
 
-        const TextFormatFlags F = TextFormatFlags.NoPadding | TextFormatFlags.Left | TextFormatFlags.Top;
-        int x = 20 + inset, y = 22 + inset / 2;
-        TextRenderer.DrawText(g, glyph, IconFont, new Rectangle(x, y, 60, 56), iconCol, F);
-        TextRenderer.DrawText(g, title, TitleFont, new Rectangle(x + 70, y, Width - 104 - inset, 30), titleCol,
-            F | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
-        TextRenderer.DrawText(g, subtitle, SubFont, new Rectangle(x + 70, y + 32, Width - 104 - inset, Height - 64), subCol,
-            F | TextFormatFlags.WordBreak);
+        if (press <= .015 || Width <= 0 || Height <= 0)
+            PaintContents(g, iconCol, titleCol, subCol);
+        else
+        {
+            // Cached glyph + labels only; an inexpensive three-point projection
+            // approximates the approved small 3-D tilt without moving child HWNDs.
+            var bitmap = ContentLayer(iconCol, titleCol, subCol);
+            var points = new[]
+            {
+                MotionMath.Project(0, 0, Size, pressPoint, press),
+                MotionMath.Project(Width, 0, Size, pressPoint, press),
+                MotionMath.Project(0, Height, Size, pressPoint, press)
+            };
+            var previous = g.InterpolationMode;
+            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
+            g.DrawImage(bitmap, points);
+            g.InterpolationMode = previous;
+        }
     }
+
+    internal void VerifyMotionFrame()
+    {
+        try
+        {
+            pressPoint = new Point(Width / 4, Height / 4);
+            press = .8; pulseFrame = 35;
+            using var frame = new Bitmap(Width, Height);
+            DrawToBitmap(frame, ClientRectangle);
+        }
+        finally { ResetPress(); Invalidate(); }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            EndHover(); ResetPress();
+            contentCache?.Dispose(); contentCache = null;
+        }
+        base.Dispose(disposing);
+    }
+
 }
 
 // ============ Flat button with Reveal light (also used for caption buttons) ============
@@ -483,7 +589,7 @@ static class Blur
     struct AccentPolicy { public int AccentState, AccentFlags, GradientColor, AnimationId; }
 
     [StructLayout(LayoutKind.Sequential)]
-    struct WcaData { public int Attribute; public IntPtr Data; public int SizeOfData; }
+    struct WcaData { public int Attribute; public IntPtr Data; public UIntPtr SizeOfData; }
 
     [DllImport("user32.dll")]
     static extern int SetWindowCompositionAttribute(IntPtr hwnd, ref WcaData data);
@@ -503,7 +609,7 @@ static class Blur
         try
         {
             Marshal.StructureToPtr(accent, ptr, false);
-            var data = new WcaData { Attribute = 19 /* WCA_ACCENT_POLICY */, Data = ptr, SizeOfData = size };
+            var data = new WcaData { Attribute = 19 /* WCA_ACCENT_POLICY */, Data = ptr, SizeOfData = (UIntPtr)(uint)size };
             SetWindowCompositionAttribute(hwnd, ref data);
         }
         catch { /* API not available: window simply stays opaque */ }
@@ -1083,6 +1189,7 @@ sealed class MainForm : Form
     readonly Surface home = new();
     readonly Surface pageSource = new();
     readonly Surface pageSettings = new();
+    readonly PageTransition pageMotion = new();
 
     // ---- home tiles ----
     readonly Tile tRec = new() { Glyph = "\uE714", Title = "Record screen", Filled = true };
@@ -1192,6 +1299,8 @@ sealed class MainForm : Form
         BuildSourcePage();
         BuildSettingsPage();
         BuildTitleBar();
+        pageMotion.Completed += FinishPageMotion;
+        Controls.Add(pageMotion);
         ShowPage(home);
 
         Application.AddMessageFilter(revealFilter);
@@ -1210,7 +1319,12 @@ sealed class MainForm : Form
         tabPers.Click += (_, _) => ShowSettingsTab(1);
         swatches.ValueChanged += (_, _) => SetAccent(swatches.Value);
         btnCustom.Click += (_, _) => PickCustomColor();
-        tglBlur.CheckedChanged += (_, _) => { Theme.BlurOn = tglBlur.Checked; ApplyBlur(); Invalidate(true); };
+        tglBlur.CheckedChanged += (_, _) =>
+        {
+            Theme.BlurOn = tglBlur.Checked;
+            if (NativeBackdrop.SupportsMica) ApplyTheme();
+            else { ApplyBlur(); Invalidate(true); }
+        };
         btnMin.Click += (_, _) => WindowState = FormWindowState.Minimized;
         btnClose.Click += (_, _) => Close();
         cbSource.SelectedIndexChanged += (_, _) => { UpdateSourceUi(); UpdateSummary(); };
@@ -1218,8 +1332,8 @@ sealed class MainForm : Form
         cbFps.SelectedIndexChanged += (_, _) => UpdateSummary();
         chkFixedFps.CheckedChanged += (_, _) => UpdateSummary();
         timer.Tick += (_, _) => UpdateRecordingClock();
-        VisibleChanged += (_, _) => SyncRecordingClock();
-        Resize += (_, _) => SyncRecordingClock();
+        VisibleChanged += (_, _) => { if (!Visible && pageMotion.Running) FinishPageMotion(); SyncRecordingClock(); };
+        Resize += (_, _) => { if (WindowState == FormWindowState.Minimized && pageMotion.Running) FinishPageMotion(); SyncRecordingClock(); };
 
         tray.Visible = false;
         tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) RestoreFromTray(); };
@@ -1229,6 +1343,9 @@ sealed class MainForm : Form
         menu.Items.Add("Exit", null, (_, _) => Close());
         tray.ContextMenuStrip = menu;
 
+        // On supported Windows 11 builds use Mica by default on fresh installs.
+        // Loading a saved "blur=0" still takes precedence.
+        if (NativeBackdrop.SupportsMica) tglBlur.Checked = true;
         if (!Program.SmokeTest) LoadSettings();
         ApplyTheme();
         txtFolder.Text = outDir;
@@ -1261,7 +1378,7 @@ sealed class MainForm : Form
         var drag = new WindowDrag(this, titleBar);
         titleBar.MouseDown += (_, e) =>
         {
-            if (e.Button == MouseButtons.Left) drag.Begin(e.Location, Theme.BlurOn);
+            if (e.Button == MouseButtons.Left) drag.Begin(e.Location, Theme.BlurOn && !Theme.MicaActive);
         };
 
         btnClose.SetBounds(W - 2 - 46, 0, 46, TITLE_H);
@@ -1411,7 +1528,7 @@ sealed class MainForm : Form
 
         panelPers.Controls.Add(new Label
         {
-            Text = "Blur background", Left = 40, Top = 151, Width = 160,
+            Text = NativeBackdrop.SupportsMica ? "Mica background" : "Blur background", Left = 40, Top = 151, Width = 160,
             ForeColor = Color.White, BackColor = Color.Transparent
         });
         tglBlur.Location = new Point(210, 146);
@@ -1516,6 +1633,7 @@ sealed class MainForm : Form
 
     void ApplyTheme()
     {
+        if (pageMotion.Running) FinishPageMotion();
         foreach (var p in new[] { home, pageSource, pageSettings, panelRec, panelPers, titleBar }) p.BackColor = Theme.Bg;
         ApplyBlur();
         Invalidate(true);
@@ -1531,6 +1649,30 @@ sealed class MainForm : Form
     void ApplyBlur()
     {
         if (!IsHandleCreated) return;
+        if (NativeBackdrop.SupportsMica)
+        {
+            if (Theme.BlurOn)
+            {
+                // Do not reapply DWM state for every accent/opacity change.
+                if (!Theme.MicaActive)
+                {
+                    Blur.Set(Handle, Blur.Off, Color.Black, 0);
+                    Theme.MicaActive = NativeBackdrop.TryMica(Handle);
+                }
+                if (Theme.MicaActive)
+                {
+                    lblBlurDesc.Text = "Native Mica follows Windows. Accent background and opacity apply to menus and when Mica is off.";
+                    return;
+                }
+                lblBlurDesc.Text = "Mica is unavailable; using the Acrylic fallback.";
+            }
+            else
+            {
+                if (Theme.MicaActive) NativeBackdrop.Disable(Handle);
+                Theme.MicaActive = false;
+                lblBlurDesc.Text = "Use the native Windows 11 Mica background.";
+            }
+        }
         if (!Theme.BlurOn) { Blur.Set(Handle, Blur.Off, Color.Black, 0); return; }
         Blur.Set(Handle, Blur.Acrylic, Theme.BlurTint(), Theme.Opacity * 255 / 100);
     }
@@ -1539,19 +1681,59 @@ sealed class MainForm : Form
     int currentTab = -1;
     readonly Dictionary<Control, Point> homePos = new();   // resting position of every animated control
 
+    void FinishPageMotion()
+    {
+        pageMotion.Stop();
+        foreach (var p in new[] { home, pageSource, pageSettings }) p.Visible = p == currentPage;
+        if (Visible && !IsDisposed) Reveal.Refresh();
+    }
+
+    void RestorePagePosition(Panel p)
+    {
+        Anim.Cancel((p, "move"));
+        if (homePos.TryGetValue(p, out var resting)) p.Location = resting;
+    }
+
     void ShowPage(Panel target)
     {
+        if (pageMotion.Running) FinishPageMotion();
         if (currentPage == target) return;
-        if (currentPage != null)
-        {
-            // Windows 10 style: a new page rises from below, going back slides in from the left
-            if (target == home) Entrance(target, -56, 0);
-            else Entrance(target, 0, 56);
-        }
+        var previous = currentPage;
         currentPage = target;
-        foreach (var p in new[] { home, pageSource, pageSettings })
-            p.Visible = p == target;
-        Reveal.Refresh();
+        // Preserve immediate startup, hotkey/recording and reduced-motion behavior.
+        bool animate = previous != null && Visible && WindowState == FormWindowState.Normal &&
+            !recording && rec == null && SystemInformation.IsMenuAnimationEnabled;
+        if (!animate)
+        {
+            RestorePagePosition(target);
+            FinishPageMotion();
+            return;
+        }
+
+        Bitmap oldImage = null, newImage = null;
+        try
+        {
+            RestorePagePosition(previous);
+            RestorePagePosition(target);
+            Reveal.Clear();
+            oldImage = PageTransition.CapturePage(previous, Theme.BlurOn);
+            // DrawToBitmap requires children to be visible. No message-loop
+            // yielding occurs here: the two captures are taken just once.
+            target.Visible = true;
+            Reveal.Clear();
+            newImage = PageTransition.CapturePage(target, Theme.BlurOn);
+            pageMotion.Start(oldImage, newImage, target.Bounds);
+            oldImage = null; newImage = null; // ownership transferred to overlay
+            foreach (var p in new[] { home, pageSource, pageSettings }) p.Visible = false;
+            return;
+        }
+        catch
+        {
+            // Unsupported snapshot/low-memory conditions never prevent navigation.
+            pageMotion.Stop();
+        }
+        finally { oldImage?.Dispose(); newImage?.Dispose(); }
+        FinishPageMotion();
     }
 
     // Slide the visible panel, skipping ticks that round to the same pixel.
@@ -1584,6 +1766,24 @@ sealed class MainForm : Form
             {
                 Refresh();
                 Program.WindowShown = IsHandleCreated && Visible && home.Visible;
+                if (Program.WindowShown)
+                {
+                    Reveal.VerifyCrossTile(tRec, tSource);
+                    Reveal.VerifyExclusiveHover(btnMin, btnClose);
+                    tRec.VerifyMotionFrame();
+                    VerifyPageMotion();
+                }
+                if (Theme.MicaActive && !NativeBackdrop.IsMicaConfigured(Handle))
+                    throw new InvalidOperationException("DWM did not retain the native Mica backdrop.");
+                if (NativeBackdrop.SupportsMica)
+                {
+                    tglBlur.Checked = false;
+                    if (NativeBackdrop.IsMicaConfigured(Handle))
+                        throw new InvalidOperationException("DWM Mica did not turn off.");
+                    tglBlur.Checked = true;
+                    if (Theme.MicaActive && !NativeBackdrop.IsMicaConfigured(Handle))
+                        throw new InvalidOperationException("DWM Mica did not restore.");
+                }
                 Close();
             }));
             return;
@@ -1592,6 +1792,31 @@ sealed class MainForm : Form
         updTimer.Start();
         _ = CheckUpdate();
         Entrance(home, 0, 56);   // opening animation
+    }
+
+    void VerifyPageMotion()
+    {
+        // Capture both real page trees and exercise overlay cleanup.
+        Bitmap a = null, b = null;
+        try
+        {
+            a = PageTransition.CapturePage(home, Theme.BlurOn);
+            pageSettings.Visible = true;
+            b = PageTransition.CapturePage(pageSettings, Theme.BlurOn);
+            pageMotion.Start(a, b, home.Bounds); a = null; b = null;
+            home.Visible = false; pageSettings.Visible = false;
+            using var frame = new Bitmap(pageMotion.Width, pageMotion.Height);
+            pageMotion.DrawToBitmap(frame, pageMotion.ClientRectangle);
+            pageMotion.VerifyMidFrame(frame);
+            FinishPageMotion();
+            if (!home.Visible || pageMotion.Running || pageMotion.Visible || pageSettings.Visible)
+                throw new InvalidOperationException("Page animation did not restore the live Home page.");
+        }
+        finally
+        {
+            a?.Dispose(); b?.Dispose();
+            FinishPageMotion();
+        }
     }
 
     void UpdateSummary()
@@ -1739,6 +1964,7 @@ sealed class MainForm : Form
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
+        Theme.MicaActive = false;
         ApplyBlur();
         if (!Program.SmokeTest && !RegisterHotKey(Handle, HOTKEY_ID, 0, VK_F9))
             lblStatus.Text = "Could not register F9 (another app is using it)";
@@ -1750,10 +1976,17 @@ sealed class MainForm : Form
         else if (m.Msg == WM_ENTERSIZEMOVE) Reveal.Pause();
         else if (m.Msg == WM_EXITSIZEMOVE) Reveal.Resume();
         base.WndProc(ref m);
+        if (m.Msg == 0x031E /* WM_DWMCOMPOSITIONCHANGED */ && NativeBackdrop.SupportsMica && IsHandleCreated)
+        {
+            Theme.MicaActive = false;
+            ApplyBlur();
+            Invalidate(true);
+        }
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
+        pageMotion.Stop();
         if (!Program.SmokeTest)
         {
             SaveSettings();
@@ -1763,6 +1996,7 @@ sealed class MainForm : Form
         if (recording) { try { stopCapture?.Invoke(); } catch { } }
         tray.Visible = false;
         tray.Dispose();
+        TilePulse.Release();
         base.OnFormClosing(e);
     }
 

@@ -14,7 +14,7 @@
     <TieredPGO>false</TieredPGO>
     <TieredCompilation>true</TieredCompilation>
     <AssemblyName>ScreenRec</AssemblyName>
-    <Version>2.0.0</Version>
+    <Version>3.0.0</Version>
     <Company>FluxCM</Company><Authors>Nguyen Khoi Nguyen</Authors><Product>ScreenRec</Product>
     <Copyright>Copyright © 2026 Nguyen Khoi Nguyen (FluxCM)</Copyright>
     <ApplicationIcon>ScreenRec.ico</ApplicationIcon>

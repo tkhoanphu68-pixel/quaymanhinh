@@ -100,7 +100,7 @@ namespace ScreenRecSetup
         struct AccentPolicy { public int AccentState, AccentFlags, GradientColor, AnimationId; }
 
         [StructLayout(LayoutKind.Sequential)]
-        struct WcaData { public int Attribute; public IntPtr Data; public int SizeOfData; }
+        struct WcaData { public int Attribute; public IntPtr Data; public UIntPtr SizeOfData; }
 
         [DllImport("user32.dll")]
         static extern int SetWindowCompositionAttribute(IntPtr hwnd, ref WcaData data);
@@ -119,7 +119,7 @@ namespace ScreenRecSetup
             try
             {
                 Marshal.StructureToPtr(accent, ptr, false);
-                var data = new WcaData { Attribute = 19, Data = ptr, SizeOfData = size };
+                var data = new WcaData { Attribute = 19, Data = ptr, SizeOfData = (UIntPtr)(uint)size };
                 SetWindowCompositionAttribute(hwnd, ref data);
             }
             catch { }
@@ -504,7 +504,7 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            Blur.Set(Handle, Blur.Acrylic, Color.Black, 0xCC);
+            if (!NativeBackdrop.TryMica(Handle)) Blur.Set(Handle, Blur.Acrylic, Color.Black, 0xCC);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -527,6 +527,7 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
     {
         const int WM_ENTERSIZEMOVE = 0x0231, WM_EXITSIZEMOVE = 0x0232;
         readonly WindowDrag drag;
+        bool micaActive;
 
         // design size (px at 100%) and where the pages start
         const int W = 597, H = 225, PageTop = 70;
@@ -1123,7 +1124,8 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            Blur.Set(Handle, Blur.Acrylic, Color.Black, 0xCC);
+            micaActive = NativeBackdrop.TryMica(Handle);
+            if (!micaActive) Blur.Set(Handle, Blur.Acrylic, Color.Black, 0xCC);
         }
 
         protected override void WndProc(ref Message m)
@@ -1131,6 +1133,12 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
             if (m.Msg == WM_ENTERSIZEMOVE) Reveal.Pause();
             else if (m.Msg == WM_EXITSIZEMOVE) Reveal.Resume();
             base.WndProc(ref m);
+            if (m.Msg == 0x031E && NativeBackdrop.SupportsMica && IsHandleCreated)
+            {
+                micaActive = NativeBackdrop.TryMica(Handle);
+                if (!micaActive) Blur.Set(Handle, Blur.Acrylic, Color.Black, 0xCC);
+                Invalidate(true);
+            }
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
@@ -1138,7 +1146,7 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
             base.OnMouseDown(e);
             if (e.Button == MouseButtons.Left && e.Y < Dpi.P(PageTop))
             {
-                drag.Begin(e.Location, acrylic: true);
+                drag.Begin(e.Location, acrylic: !micaActive);
             }
         }
 
