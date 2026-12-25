@@ -248,7 +248,9 @@ internal sealed class AboutDisplay : Control
     static readonly Font Head = new("Segoe UI Light", 25f);
     static readonly Font LabelFont = new("Segoe UI", 10f);
     static readonly Font Strong = new("Segoe UI Semibold", 11f);
+    const int IconSize = 76;
     Bitmap icon;
+    bool originalLogo;
 
     public AboutDisplay()
     {
@@ -259,19 +261,53 @@ internal sealed class AboutDisplay : Control
     }
     public void SetIcon(Icon logo)
     {
-        icon?.Dispose(); icon = logo?.ToBitmap(); Invalidate();
+        icon?.Dispose(); icon = null; originalLogo = false;
+        // Load the supplied 1620 px original once. Render a premultiplied
+        // thumbnail at its final size, never enlarge a 16/32 px shell icon.
+        try
+        {
+            using var stream = typeof(AboutDisplay).Assembly.GetManifestResourceStream("ScreenRec.AppLogo.png");
+            if (stream != null)
+            {
+                using var image = Image.FromStream(stream);
+                icon = new Bitmap(IconSize, IconSize, PixelFormat.Format32bppPArgb);
+                using var g = Graphics.FromImage(icon);
+                g.CompositingMode = CompositingMode.SourceCopy;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                using var attributes = new ImageAttributes();
+                attributes.SetWrapMode(WrapMode.TileFlipXY);
+                g.DrawImage(image, new Rectangle(0, 0, IconSize, IconSize), 0, 0,
+                    image.Width, image.Height, GraphicsUnit.Pixel, attributes);
+                originalLogo = true;
+            }
+        }
+        catch { icon?.Dispose(); icon = null; }
+        if (icon == null && logo != null)
+        {
+            using var best = new Icon(logo, new Size(IconSize, IconSize));
+            icon = best.ToBitmap();
+        }
+        Invalidate();
+    }
+
+    internal void VerifyIcon()
+    {
+        if (!originalLogo || icon == null || icon.Width != IconSize || icon.Height != IconSize ||
+            icon.GetPixel(0, 0).A > 8 || icon.GetPixel(IconSize / 2, IconSize / 2).A < 250)
+            throw new InvalidOperationException("About logo resource or alpha coverage is invalid.");
     }
     protected override void OnPaint(PaintEventArgs e)
     {
         var g=e.Graphics;
         Theme.FillBg(g, ClientRectangle, Theme.Bg);
-        using (var b = new SolidBrush(Theme.Mix(Color.FromArgb(30,30,34), Theme.Accent, .24)))
-            g.FillRectangle(b, 0, 6, 80, 80);
-        if (icon != null) g.DrawImage(icon, new Rectangle(8, 14, 64, 64));
+        // Only the original artwork; the rounded transparent corners reveal
+        // the same backdrop as the rest of the About page.
+        if (icon != null) g.DrawImageUnscaled(icon, 0, 8);
         const TextFormatFlags F = TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine;
-        TextRenderer.DrawText(g, "ScreenRec", Head, new Rectangle(98, 4, Width-98, 45), Color.White, F);
+        TextRenderer.DrawText(g, "ScreenRec", Head, new Rectangle(96, 4, Width-96, 45), Color.White, F);
         TextRenderer.DrawText(g, L.T("Version") + " " + Updater.Current + " Re  •  FluxCM", LabelFont,
-            new Rectangle(100, 50, Width-100, 24), Theme.SubText, F);
+            new Rectangle(96, 50, Width-96, 24), Theme.SubText, F);
         TextRenderer.DrawText(g, L.T("Lightweight Windows recorder for full screen, regions and windows, with system audio and microphone."),
             LabelFont, new Rectangle(0, 102, Width, 56), Color.FromArgb(235,235,235),
             TextFormatFlags.NoPadding | TextFormatFlags.WordBreak);

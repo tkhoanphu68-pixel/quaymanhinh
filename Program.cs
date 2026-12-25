@@ -501,7 +501,7 @@ sealed class Tile : Control
         try
         {
             pressPoint = new Point(Width / 4, Height / 4);
-            press = .8; pulseFrame = 35;
+            press = .8; pulseFrame = MotionMath.PulseFrames / 3;
             using var frame = new Bitmap(Width, Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
             using (var g = Graphics.FromImage(frame)) PaintTile(g, true);
             if (Theme.BlurOn && !filled)
@@ -874,8 +874,44 @@ sealed class OpacitySlider : Control
 // ========================= Pivot header (text tab) =========================
 sealed class PivotTab : Control
 {
-    static readonly Font F = new("Segoe UI", 12f);
+    // This window has a fixed pixel layout; use a shared pixel-size font
+    // instead of shrinking each label independently during every repaint.
+    static readonly Font[] Fonts = Enumerable.Range(10, 7).Reverse()
+        .Select(px => new Font("Segoe UI", px, GraphicsUnit.Pixel)).ToArray();
+    const TextFormatFlags MeasureFlags = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
+    Font tabFont = Fonts[0];
+    int underlineWidth;
     bool hot, active;
+
+    static int Measure(string label, Font font) =>
+        TextRenderer.MeasureText(label, font, Size.Empty, MeasureFlags).Width;
+
+    internal static (Font font, int[] widths, int gap) Fit(string[] labels, int available)
+    {
+        foreach (var font in Fonts)
+        {
+            var widths = labels.Select(t => Measure(t, font) + 4).ToArray();
+            int gap = Math.Min(24, (available - widths.Sum()) / Math.Max(1, labels.Length - 1));
+            if (gap >= 14) return (font, widths, gap);
+        }
+        // Defensive fallback for unexpectedly large fallback-script metrics.
+        // Never overlap neighbouring hit targets, even on a nonstandard host.
+        var smallest = Fonts[^1];
+        var measured = labels.Select(t => Measure(t, smallest) + 4).ToArray();
+        const int fallbackGap = 8;
+        int budget = Math.Max(labels.Length, available - fallbackGap * (labels.Length - 1));
+        int total = measured.Sum();
+        for (int i = 0; i < measured.Length; i++)
+            measured[i] = Math.Max(1, measured[i] * budget / Math.Max(1, total));
+        return (smallest, measured, fallbackGap);
+    }
+
+    public void SetTabFont(Font font)
+    {
+        tabFont = font;
+        underlineWidth = Measure(Text, font);
+        Invalidate();
+    }
     public bool Active { get => active; set { active = value; Invalidate(); } }
 
     public PivotTab()
@@ -886,7 +922,7 @@ sealed class PivotTab : Control
         TabStop = false;
     }
 
-    protected override void OnTextChanged(EventArgs e) { Invalidate(); base.OnTextChanged(e); }
+    protected override void OnTextChanged(EventArgs e) { underlineWidth = Measure(Text, tabFont ?? Fonts[0]); Invalidate(); base.OnTextChanged(e); }
     protected override void OnMouseEnter(EventArgs e) { hot = true;  Invalidate(); base.OnMouseEnter(e); }
     protected override void OnMouseLeave(EventArgs e) { hot = false; Invalidate(); base.OnMouseLeave(e); }
 
@@ -895,14 +931,11 @@ sealed class PivotTab : Control
         var g = e.Graphics;
         Theme.FillBg(g, ClientRectangle, Theme.Bg);
         Color c = active ? Color.White : (hot ? Color.FromArgb(220, 220, 220) : Color.FromArgb(150, 150, 150));
-        int textWidth = TextRenderer.MeasureText(Text, F, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
-        using var smaller = textWidth > Width ? new Font(F.FontFamily, Math.Max(9f, F.Size * Width / Math.Max(1, textWidth))) : null;
-        var font = smaller ?? F;
-        TextRenderer.DrawText(g, Text, font, new Rectangle(0, 0, Width, Height - 6), c,
-            TextFormatFlags.NoPadding | TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+        TextRenderer.DrawText(g, Text, tabFont, new Rectangle(0, 0, Width, Height - 6), c,
+            MeasureFlags | TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
         if (active)
         {
-            int w = Math.Min(Width, TextRenderer.MeasureText(Text, font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width);
+            int w = Math.Min(Width, underlineWidth);
             using var b = new SolidBrush(Theme.Accent);
             g.FillRectangle(b, 0, Height - 3, w, 3);
         }
@@ -1576,8 +1609,6 @@ sealed class MainForm : Form
     {
         BuildPage(pageSettings, L.T("Settings"));
 
-        tabRec.SetBounds(40, 68, 105, 34);
-        tabPers.SetBounds(154, 68, 145, 34);
         pageSettings.Controls.AddRange(new Control[] { tabRec, tabPers });
 
         panelRec.SetBounds(0, 112, W - 2, 336);
@@ -1642,9 +1673,6 @@ sealed class MainForm : Form
         sldOpacity.Changed += () => { Theme.Opacity = sldOpacity.Value; ApplyTheme(); };
 
         // ---- Software update / About ----
-        tabUpd.SetBounds(308, 68, 156, 34);
-        tabAbout.SetBounds(473, 68, 111, 34);
-        tabLanguage.SetBounds(593, 68, 126, 34);
         panelUpd.SetBounds(0, 112, W - 2, 336);
         panelAbout.SetBounds(0, 112, W - 2, 336);
         panelUpd.BackColor = panelAbout.BackColor = Theme.Bg;
@@ -1686,6 +1714,7 @@ sealed class MainForm : Form
         };
         panelLanguage.Controls.AddRange(new Control[] { languageHeading, lblLanguage, btnLanguage, lblLanguageNote, btnLanguageRestart });
         pageSettings.Controls.AddRange(new Control[] { tabUpd, tabAbout, tabLanguage, panelUpd, panelAbout, panelLanguage });
+        LayoutSettingsTabs();
         tabUpd.Click += (_, _) => ShowSettingsTab(2);
         tabAbout.Click += (_, _) => ShowSettingsTab(3);
         tabLanguage.Click += (_, _) => ShowSettingsTab(4);
@@ -1710,6 +1739,35 @@ sealed class MainForm : Form
         LayoutUpdatePanel(false);
         RefreshUpdateControls();
         ShowSettingsTab(0);
+    }
+
+    void LayoutSettingsTabs()
+    {
+        var tabs = new[] { tabRec, tabPers, tabUpd, tabAbout, tabLanguage };
+        var fit = PivotTab.Fit(tabs.Select(t => t.Text).ToArray(), pageSettings.Width - 80);
+        int x = 40;
+        for (int i = 0; i < tabs.Length; i++)
+        {
+            tabs[i].SetTabFont(fit.font);
+            tabs[i].SetBounds(x, 68, fit.widths[i], 34);
+            x += fit.widths[i] + fit.gap;
+        }
+    }
+
+    void VerifySettingsTabs()
+    {
+        // Exercise the actual Windows font/fallback metrics for all 46 locales.
+        var keys = new[] { "Recording", "Personalization", "Software update", "About", "Language" };
+        const TextFormatFlags flags = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
+        int available = pageSettings.Width - 80;
+        foreach (var language in L.Languages)
+        {
+            string[] labels = keys.Select(k => L.T(k, language.Code)).ToArray();
+            var fit = PivotTab.Fit(labels, available);
+            if (fit.widths.Sum() + (labels.Length - 1) * fit.gap > available ||
+                labels.Where((label, i) => TextRenderer.MeasureText(label, fit.font, Size.Empty, flags).Width > fit.widths[i]).Any())
+                throw new InvalidOperationException("Settings tabs do not fit: " + language.Code);
+        }
     }
 
     readonly PivotTab tabUpd = new() { Text = L.T("Software update") };
@@ -2164,6 +2222,8 @@ sealed class MainForm : Form
                         finally { tglBlur.Checked = before; }
                     }
                 }
+                VerifySettingsTabs();
+                aboutDisplay.VerifyIcon();
                 VerifyUpdateUi();
                 VerifyBackdropPanelColors();
                 if (Theme.MicaActive && !NativeBackdrop.IsMicaConfigured(Handle))

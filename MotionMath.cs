@@ -4,8 +4,8 @@ using System.Drawing;
 // Time-based curves from the approved demos. Independent of WinForms/paint.
 internal static class MotionMath
 {
-    public const int PulseMs = 1500, PressMs = 55, ReleaseMs = 130, PageMs = 1500, ExitMs = 110;
-    public const int PulseFrames = 96;
+    public const int PulseMs = 500, PressMs = 55, ReleaseMs = 130, PageMs = 500, ExitMs = 110;
+    public const int PulseFrames = 32;
 
     // Two opaque mattes: black contains premultiplied RGB, white adds
     // (1-alpha). Max channel coverage also tolerates GDI ClearType edges.
@@ -48,14 +48,21 @@ internal static class MotionMath
         return new PointF((float)(cx + rx * k), (float)(cy + ry * k));
     }
 
-    // One continuous ease-out, faster at the beginning and without the
-    // velocity discontinuities of the old piecewise-linear keyframes.
+    // Microsoft Fluent entrance curve: cubic-bezier(0,0,0,1).
+    // Its time coordinate is u^3, so the exact inverse is a cube root.
+    public static double EntranceEase(double t)
+    {
+        double u = Math.Cbrt(Math.Clamp(t, 0, 1));
+        return u * u * (3 - 2 * u);
+    }
+
+    // Keep the user-approved page scale. One 500 ms timeline, with a quick
+    // opacity handoff and a decelerating final approach to the resting size.
     public static (float scale, float opacity, float oldOpacity) Page(double t)
     {
         t = Math.Clamp(t, 0, 1);
-        double remain = 1 - t;
-        double size = 1 - Math.Pow(remain, 7.5);
-        double fade = 1 - Math.Pow(remain, 10);
+        double size = EntranceEase(t);
+        double fade = EntranceEase(t * PageMs / 250.0);
         double old = 1 - Math.Min(1, t * PageMs / ExitMs);
         return ((float)(.946 + .054 * size), (float)fade, (float)(old * old));
     }

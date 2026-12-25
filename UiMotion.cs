@@ -277,7 +277,7 @@ internal sealed class PageTransition : Control
         {
             if (!Running || handingOff || t <= 0) return;
             progress = t;
-            // The last part of the exponential tail often differs by less
+            // The last part of the decelerating tail often differs by less
             // than a quarter pixel or one alpha level. Keep the clock but
             // skip redundant GDI/UpdateLayeredWindow submissions.
             var f = MotionMath.Page(t);
