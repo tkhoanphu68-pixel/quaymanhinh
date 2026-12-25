@@ -10,18 +10,37 @@ internal sealed class UpdateStatusDisplay : Control
 {
     static readonly Font Large = new("Segoe UI", 15f);
     static readonly Font Small = new("Segoe UI", 9.5f);
-    Bitmap white, black;
+    static readonly Rectangle GlyphBounds = new(0, 0, 76, 78);
+    static readonly RectangleF OrbitBounds = new(5, 6, 64, 64);
+    static readonly Color Track = Color.FromArgb(92, 92, 96);
+    readonly System.Windows.Forms.Timer ringClock = new() { Interval = 15 };
+    Bitmap white;
+    Form owner;
     string heading = L.T("Software updates"), detail = L.T("Installed version:") + " " + Updater.Current;
     string checkedText = L.T("Not checked yet");
     UpdateState state;
     int progress = -2;
+    bool settling, disposingRing;
+    double spinStarted, settleStarted;
+    UpdateRingFrame settleFrom;
+    Color entryColor, settleColor;
+
+    static double Now => System.Diagnostics.Stopwatch.GetTimestamp() *
+        (1000.0 / System.Diagnostics.Stopwatch.Frequency);
 
     public UpdateStatusDisplay()
     {
         SetStyle(ControlStyles.Opaque | ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
             ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         white = ReadIcon("ScreenRec.UpdateIconWhite.png");
-        black = ReadIcon("ScreenRec.UpdateIconBlack.png");
+        ringClock.Tick += (_, _) =>
+        {
+            if (!CanAnimate) { SyncClock(); return; }
+            if (settling && Now - settleStarted >= UpdateRingMotion.FinishMs)
+                settling = false;
+            Invalidate(GlyphBounds);
+            SyncClock();
+        };
         AccessibleName = "Software update status";
         AccessibleRole = AccessibleRole.StaticText;
     }
@@ -31,37 +50,190 @@ internal sealed class UpdateStatusDisplay : Control
         using var stream = typeof(UpdateStatusDisplay).Assembly.GetManifestResourceStream(name);
         if (stream == null) return null;
         using var img = Image.FromStream(stream);
-        return new Bitmap(img);
+        // Cache a small premultiplied icon once, rather than resampling at
+        // every timer tick. The circle is the only changing graphic.
+        var bitmap = new Bitmap(48, 48, PixelFormat.Format32bppPArgb);
+        using (var g = Graphics.FromImage(bitmap))
+        {
+            g.CompositingMode = CompositingMode.SourceCopy;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.DrawImage(img, new Rectangle(0, 0, 48, 48));
+        }
+        return bitmap;
+    }
+
+    static bool Busy(UpdateState value) =>
+        value is UpdateState.Checking or UpdateState.Downloading or UpdateState.Installing;
+
+    static Color StateColor(UpdateState value) => value switch
+    {
+        UpdateState.Current => Color.FromArgb(65, 205, 126),
+        UpdateState.Available or UpdateState.Waiting => Color.FromArgb(255, 190, 65),
+        UpdateState.Failed => Color.FromArgb(241, 104, 104),
+        UpdateState.Checking or UpdateState.Downloading or UpdateState.Installing =>
+            Theme.Mix(Theme.Accent, Color.White, .38),
+        _ => Color.FromArgb(142, 142, 148)
+    };
+
+    bool CanAnimate => !disposingRing && !Program.SmokeTest && IsHandleCreated && Visible &&
+        owner != null && !owner.IsDisposed && owner.WindowState != FormWindowState.Minimized &&
+        SystemInformation.IsMenuAnimationEnabled;
+
+    // Only run the 15 ms clock when there is visible motion. A static ring
+    // costs nothing after settling, on a different tab, or in the tray.
+    void SyncClock()
+    {
+        if (disposingRing || ringClock == null) return;
+        if (!CanAnimate)
+        {
+            settling = false;
+            ringClock.Stop();
+        }
+        else if (Busy(state) || settling)
+        {
+            if (!ringClock.Enabled) ringClock.Start();
+        }
+        else ringClock.Stop();
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        owner = FindForm();
+        if (owner != null) owner.Resize += OwnerResized;
+        SyncClock();
+    }
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        if (owner != null) owner.Resize -= OwnerResized;
+        owner = null;
+        if (!disposingRing) ringClock.Stop();
+        settling = false;
+        base.OnHandleDestroyed(e);
+    }
+
+    void OwnerResized(object sender, EventArgs e)
+    {
+        SyncClock();
+        if (!disposingRing && Visible) Invalidate(GlyphBounds);
+    }
+
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        base.OnVisibleChanged(e);
+        SyncClock();
+        if (!disposingRing && Visible) Invalidate(GlyphBounds);
+    }
+
+    (UpdateRingFrame frame, Color color) RingAt(double now)
+    {
+        Color target = StateColor(state);
+        if (Busy(state))
+        {
+            // With animations disabled, display a fixed progress arc.
+            if (!CanAnimate) return (new UpdateRingFrame(-90, 112), target);
+            double elapsed = Math.Max(0, now - spinStarted);
+            return (UpdateRingMotion.Spin(elapsed),
+                Theme.Mix(entryColor, target, MotionMath.Smooth(0, UpdateRingMotion.EntryMs, elapsed)));
+        }
+        if (settling && CanAnimate)
+        {
+            double elapsed = Math.Max(0, now - settleStarted);
+            return (UpdateRingMotion.Settle(settleFrom, elapsed),
+                Theme.Mix(settleColor, target, MotionMath.Smooth(0, UpdateRingMotion.FinishMs, elapsed)));
+        }
+        return (UpdateRingMotion.Rest, target);
     }
 
     public void Set(UpdateState value, string title, string message, DateTime? last, int percent = -2)
     {
-        state = value; heading = title; detail = message; progress = percent;
+        if (state != value)
+        {
+            double now = Now;
+            var before = RingAt(now);
+            if (Busy(value) && !Busy(state))
+            {
+                spinStarted = now;
+                entryColor = before.color;
+                settling = false;
+            }
+            else if (!Busy(value) && Busy(state))
+            {
+                // Capture the exact last orbit position and color; do not
+                // restart from a preset angle when the network request ends.
+                settleFrom = before.frame;
+                settleColor = before.color;
+                settleStarted = now;
+                settling = CanAnimate;
+            }
+            else if (!Busy(value)) settling = false;
+            state = value;
+        }
+        // Percentage updates and repeat "Checking" messages do not reset the orbit.
+        heading = title; detail = message; progress = percent;
         checkedText = last.HasValue ? L.T("Last checked:") + " " + last.Value.ToString("dd/MM/yyyy HH:mm") : L.T("Not checked yet");
         AccessibleDescription = title + ". " + message + ". " + checkedText;
+        SyncClock();
         Invalidate();
+    }
+
+    static void DrawRing(Graphics g, UpdateRingFrame frame, Color color)
+    {
+        var old = g.SmoothingMode;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        const float stroke = 2.8f;
+        using var pen = new Pen(color, stroke);
+        if (frame.Sweep >= 355)
+        {
+            // At the point where rounded caps meet, paint a true ellipse:
+            // no seam, doubled caps, or handoff to a different shape.
+            g.DrawEllipse(pen, OrbitBounds);
+        }
+        else
+        {
+            using var track = new Pen(Track, stroke);
+            g.DrawEllipse(track, OrbitBounds);
+            pen.StartCap = pen.EndCap = LineCap.Round;
+            g.DrawArc(pen, OrbitBounds, (float)(frame.Center - frame.Sweep / 2), (float)frame.Sweep);
+        }
+        g.SmoothingMode = old;
+    }
+
+    internal void VerifyRing()
+    {
+        // The settled indicator is a complete uniform ring, not a dot or
+        // a nearly closed arc. Probe its four cardinal points offscreen.
+        using var image = new Bitmap(GlyphBounds.Width, GlyphBounds.Height, PixelFormat.Format32bppPArgb);
+        using (var g = Graphics.FromImage(image))
+        {
+            g.Clear(Color.Transparent);
+            DrawRing(g, UpdateRingMotion.Rest, StateColor(UpdateState.Current));
+        }
+        foreach (Point p in new[] { new Point(37, 6), new Point(69, 38), new Point(37, 70), new Point(5, 38) })
+        {
+            Color pixel = image.GetPixel(p.X, p.Y);
+            if (pixel.A < 100 || pixel.G <= pixel.R)
+                throw new InvalidOperationException("Update ring is not a complete status circle.");
+        }
+        if (image.GetPixel(37, 38).A != 0)
+            throw new InvalidOperationException("Update ring must have a transparent center.");
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
-        Theme.FillBg(g, ClientRectangle, Theme.Bg);
-        var icon = white;
-        if (icon != null)
+        Theme.FillBg(g, e.ClipRectangle, Theme.Bg);
+        if (e.ClipRectangle.IntersectsWith(GlyphBounds))
         {
-            var old = g.InterpolationMode; g.InterpolationMode = InterpolationMode.HighQualityBilinear;
-            g.DrawImage(icon, new Rectangle(6, 10, 52, 52));
-            g.InterpolationMode = old;
+            var ring = RingAt(Now);
+            DrawRing(g, ring.frame, ring.color);
+            if (white != null) g.DrawImageUnscaled(white, 13, 14);
         }
-        Color stateColor = state switch
-        {
-            UpdateState.Current => Color.FromArgb(65, 205, 126),
-            UpdateState.Available or UpdateState.Waiting => Color.FromArgb(255, 190, 65),
-            UpdateState.Failed => Color.FromArgb(241, 104, 104),
-            UpdateState.Checking or UpdateState.Downloading or UpdateState.Installing => Theme.Mix(Theme.Accent, Color.White, .3),
-            _ => Color.Gray
-        };
-        using (var dot = new SolidBrush(stateColor)) g.FillRectangle(dot, 52, 56, 12, 12);
+        // A frame of the spinner only invalidates the icon's rectangle.
+        // Skip text and progress bar drawing on these small repaints.
+        if (e.ClipRectangle.Right <= GlyphBounds.Right) return;
         const TextFormatFlags F = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis;
         int w = Width - 82;
         TextRenderer.DrawText(g, heading, Large, new Rectangle(80, 0, w, 28), Color.White, F);
@@ -78,7 +250,14 @@ internal sealed class UpdateStatusDisplay : Control
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { white?.Dispose(); black?.Dispose(); }
+        if (disposing && !disposingRing)
+        {
+            disposingRing = true;
+            ringClock.Stop(); ringClock.Dispose();
+            if (owner != null) owner.Resize -= OwnerResized;
+            owner = null;
+            white?.Dispose();
+        }
         base.Dispose(disposing);
     }
 }

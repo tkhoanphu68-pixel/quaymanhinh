@@ -2252,6 +2252,7 @@ sealed class MainForm : Form
     void VerifyUpdateUi()
     {
         // Local fixture only: never contact GitHub during the smoke test.
+        statusUpdate.VerifyRing();
         if (featureShown || featureCard.Content != null)
             throw new InvalidOperationException("Feature card must start hidden.");
         using var stream = typeof(UpdateStatusDisplay).Assembly.GetManifestResourceStream("ScreenRec.UpdateIconWhite.png");

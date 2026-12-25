@@ -4,8 +4,8 @@ using System.Drawing;
 // Time-based curves from the approved demos. Independent of WinForms/paint.
 internal static class MotionMath
 {
-    public const int PulseMs = 500, PressMs = 55, ReleaseMs = 130, PageMs = 500, ExitMs = 110;
-    public const int PulseFrames = 32;
+    public const int PulseMs = 1500, PressMs = 55, ReleaseMs = 130, PageMs = 200, PageFadeMs = 100, ExitMs = 70;
+    public const int PulseFrames = 96;
 
     // Two opaque mattes: black contains premultiplied RGB, white adds
     // (1-alpha). Max channel coverage also tolerates GDI ClearType edges.
@@ -56,14 +56,48 @@ internal static class MotionMath
         return u * u * (3 - 2 * u);
     }
 
-    // Keep the user-approved page scale. One 500 ms timeline, with a quick
+    // Keep the user-approved page scale. One 200 ms timeline, with a quick
     // opacity handoff and a decelerating final approach to the resting size.
     public static (float scale, float opacity, float oldOpacity) Page(double t)
     {
         t = Math.Clamp(t, 0, 1);
         double size = EntranceEase(t);
-        double fade = EntranceEase(t * PageMs / 250.0);
+        double fade = EntranceEase(t * PageMs / PageFadeMs);
         double old = 1 - Math.Min(1, t * PageMs / ExitMs);
         return ((float)(.946 + .054 * size), (float)fade, (float)(old * old));
     }
+}
+
+// Geometric description of the update ring, independent of the paint timer.
+// Center angle avoids a discontinuity as the sweep expands or contracts.
+internal readonly record struct UpdateRingFrame(double Center, double Sweep);
+
+internal static class UpdateRingMotion
+{
+    public const int RotationMs = 1150, BreathingMs = 1450, EntryMs = 160, FinishMs = 260;
+    const double Speed = 360.0 / RotationMs;
+
+    public static UpdateRingFrame Spin(double elapsedMs)
+    {
+        double ms = Math.Max(0, elapsedMs);
+        double center = -90 + (ms * Speed) % 360;
+        // Both ends advance clockwise. Vary the arc length without changing
+        // the radius or introducing a stop at the end of a revolution.
+        double wave = .5 - .5 * Math.Cos(ms * 2 * Math.PI / BreathingMs);
+        double arc = 86 + 146 * wave;
+        double entry = MotionMath.Smooth(0, EntryMs, ms);
+        return new(center, 360 + (arc - 360) * entry);
+    }
+
+    public static UpdateRingFrame Settle(UpdateRingFrame from, double elapsedMs)
+    {
+        double t = Math.Clamp(elapsedMs / FinishMs, 0, 1);
+        double ease = 1 - Math.Pow(1 - t, 3);
+        // Match the angular velocity at the beginning of the stop, then
+        // ease it to zero while the two ends join into a perfect circle.
+        return new(from.Center + Speed * FinishMs / 3 * ease,
+                   from.Sweep + (360 - from.Sweep) * ease);
+    }
+
+    public static UpdateRingFrame Rest => new(-90, 360);
 }
