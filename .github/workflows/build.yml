@@ -100,5 +100,20 @@ jobs:
           } elseif ((Test-Path $thumb) -or (Test-Path $page)) {
             Write-Warning "Feature assets must contain both thumbnail.tbn and page.xml."
           }
+          # Generate a static, checksum-verified manifest alongside every release.
+          # Clients fetch /releases/latest/download/update.json without REST API quota.
+          $tag = "v$env:VER"
+          $metadata = @($assets | ForEach-Object {
+            $f = Get-Item -LiteralPath $_
+            [ordered]@{
+              name = $f.Name
+              size = $f.Length
+              digest = "sha256:" + (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+              browser_download_url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag/$($f.Name)"
+            }
+          })
+          $manifest = [ordered]@{ schemaVersion = 1; tag_name = $tag; draft = $false; prerelease = $false; assets = $metadata }
+          $manifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath "setup/update.json" -Encoding utf8
+          $assets += "setup/update.json"
           gh release create "v$env:VER" @assets --title "ScreenRec $env:VER Re" --notes "ScreenRec $env:VER Re - FluxCM" --latest
           if ($LASTEXITCODE -ne 0) { throw "Release publication failed." }
