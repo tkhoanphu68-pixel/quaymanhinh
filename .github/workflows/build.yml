@@ -70,4 +70,35 @@ jobs:
       - name: Publish release
         shell: pwsh
         env: { GH_TOKEN: "${{ github.token }}" }
-        run: gh release create "v$env:VER" setup/ScreenRec-Setup.exe --title "ScreenRec $env:VER Re" --notes "ScreenRec $env:VER Re - FluxCM" --latest
+        run: |
+          $assets = @("setup/ScreenRec-Setup.exe")
+          $thumb = "release-assets/thumbnail.tbn"
+          $page = "release-assets/page.xml"
+          if ((Test-Path $thumb -PathType Leaf) -and (Test-Path $page -PathType Leaf)) {
+            try {
+              if ((Get-Item $thumb).Length -gt 4MB -or (Get-Item $page).Length -gt 32KB) {
+                throw "Feature assets exceed supported sizes."
+              }
+              $settings = [System.Xml.XmlReaderSettings]::new()
+              $settings.DtdProcessing = [System.Xml.DtdProcessing]::Prohibit
+              $settings.XmlResolver = $null
+              $reader = [System.Xml.XmlReader]::Create((Resolve-Path $page).Path, $settings)
+              try {
+                $doc = [System.Xml.XmlDocument]::new()
+                $doc.XmlResolver = $null
+                $doc.Load($reader)
+              } finally { $reader.Dispose() }
+              $root = $doc.DocumentElement
+              if ($root.Name -ne "featureUpdate" -or $root.GetAttribute("schemaVersion") -ne "1") {
+                throw "Unsupported feature page schema."
+              }
+              $target = $root.GetAttribute("version").TrimStart('v')
+              if (!$target -or $target -eq $env:VER) {
+                $assets += @($thumb, $page)
+              } else { Write-Host "Feature assets target $target, not $env:VER; publishing routine release." }
+            } catch { Write-Warning "Feature assets skipped: $_" }
+          } elseif ((Test-Path $thumb) -or (Test-Path $page)) {
+            Write-Warning "Feature assets must contain both thumbnail.tbn and page.xml."
+          }
+          gh release create "v$env:VER" @assets --title "ScreenRec $env:VER Re" --notes "ScreenRec $env:VER Re - FluxCM" --latest
+          if ($LASTEXITCODE -ne 0) { throw "Release publication failed." }
