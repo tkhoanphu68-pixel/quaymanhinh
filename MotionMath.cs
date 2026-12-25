@@ -7,6 +7,14 @@ internal static class MotionMath
     public const int PulseMs = 1480, PressMs = 70, ReleaseMs = 180, PageMs = 340, ExitMs = 80;
     public const int PulseFrames = 90;
 
+    // Two opaque mattes: black contains premultiplied RGB, white adds
+    // (1-alpha). Max channel coverage also tolerates GDI ClearType edges.
+    public static byte RecoverAlpha(int b, int g, int r, int wb, int wg, int wr)
+    {
+        int uncovered = Math.Min(wb-b, Math.Min(wg-g, wr-r));
+        return (byte)Math.Clamp(Math.Max(Math.Max(b,Math.Max(g,r)), 255-uncovered), 0, 255);
+    }
+
     public static double Smooth(double a, double b, double x)
     {
         double q = Math.Clamp((x - a) / (b - a), 0, 1);

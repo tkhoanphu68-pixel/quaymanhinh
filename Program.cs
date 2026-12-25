@@ -139,6 +139,8 @@ static class Theme
     public static Color Accent = Color.FromArgb(222, 38, 72);
     public static bool BlurOn;
     public static bool MicaActive;
+    // Non-null only during synchronous offscreen page capture.
+    internal static Color? SnapshotMatte;
 
     public static Color Shade(Color c, double f) =>
         Color.FromArgb(c.A, (int)(c.R * f), (int)(c.G * f), (int)(c.B * f));
@@ -156,6 +158,12 @@ static class Theme
         if (c.ToArgb() == Color.Black.ToArgb()) c = Bg;
         if (BlurOn && c.ToArgb() == Bg.ToArgb())
         {
+            if (SnapshotMatte is Color matte)
+            {
+                using var brush = new SolidBrush(matte);
+                g.FillRectangle(brush, r);
+                return;
+            }
             var old = g.CompositingMode;
             g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
             using var clear = new SolidBrush(Color.FromArgb(0, 0, 0, 0));
@@ -184,7 +192,8 @@ sealed class Surface : Panel
 
     protected override void OnPaintBackground(PaintEventArgs e)
     {
-        if (Theme.MicaActive) Theme.FillBg(e.Graphics, e.ClipRectangle, Color.Black);
+        if (Theme.SnapshotMatte.HasValue || Theme.MicaActive)
+            Theme.FillBg(e.Graphics, e.ClipRectangle, Theme.Bg);
         else base.OnPaintBackground(e);
     }
 }
@@ -253,6 +262,8 @@ sealed class Tile : Control
     long pressStarted;
     int pulseFrame = -1;
     Bitmap contentCache;
+    MotionLayer motionLayer;
+    bool layerFailed, motionQueued;
     (string glyph, string title, string sub, Size size, Color icon, Color label, Color subtitle) contentKey;
 
     public string Glyph    { get => glyph;    set { glyph = value;    Invalidate(); } }
@@ -295,6 +306,7 @@ sealed class Tile : Control
             if (Math.Abs(next - press) < .015 && t < 1) return;
             press = next;
             Invalidate();
+            QueueMotionFrame();
         });
     }
 
@@ -307,6 +319,7 @@ sealed class Tile : Control
         var dirty = before.IsEmpty ? after : after.IsEmpty ? before : Rectangle.Union(before, after);
         dirty.Intersect(ClientRectangle);
         if (!dirty.IsEmpty) Invalidate(dirty);
+        QueueMotionFrame();
     }
 
     void BeginPress(Point p)
@@ -317,6 +330,7 @@ sealed class Tile : Control
         Anim.Cancel((this, "release"));
         press = Math.Max(press, .20); // even a fast click has a visible initial response
         Invalidate();
+        QueueMotionFrame();
         AnimatePress(1, MotionMath.PressMs);
         Anim.Run((this, "pulse"), MotionMath.PulseMs, t =>
         {
@@ -329,7 +343,7 @@ sealed class Tile : Control
     {
         if (press <= 0) return;
         int wait = (int)Math.Max(0, MotionMath.PressMs - (Environment.TickCount64 - pressStarted));
-        if (wait == 0) AnimatePress(0, MotionMath.ReleaseMs);
+        if (wait == 0) { Anim.Cancel((this, "release")); AnimatePress(0, MotionMath.ReleaseMs); }
         else Anim.Run((this, "release"), 1, t =>
         {
             if (t >= 1) AnimatePress(0, MotionMath.ReleaseMs);
@@ -343,6 +357,15 @@ sealed class Tile : Control
         Anim.Cancel((this, "pulse"));
         press = 0;
         pulseFrame = -1;
+        motionLayer?.Hide();
+    }
+
+    internal void CancelMotion()
+    {
+        // Moving an idle window must not invalidate all four tiles.
+        if (press <= 0 && pulseFrame < 0 && motionLayer?.Shown != true) return;
+        ResetPress();
+        Invalidate();
     }
 
     protected override void OnMouseEnter(EventArgs e) { StartHover(); base.OnMouseEnter(e); }
@@ -383,9 +406,61 @@ sealed class Tile : Control
         return contentCache;
     }
 
+    bool MotionActive => Enabled && (pulseFrame >= 0 || press > .015);
+
+    void QueueMotionFrame()
+    {
+        if (!Theme.BlurOn || Theme.SnapshotMatte.HasValue || layerFailed ||
+            !Visible || !IsHandleCreated || IsDisposed || motionQueued) return;
+        // Front-layer updates do not depend on WM_PAINT delivering a visible
+        // region behind an owned window. Coalesce press/pulse ticks.
+        motionQueued = true;
+        BeginInvoke(new Action(() =>
+        {
+            motionQueued = false;
+            if (IsDisposed || !Visible) return;
+            if (!MotionActive || !Theme.BlurOn)
+            {
+                if (motionLayer?.Shown == true) { motionLayer.Hide(); Invalidate(); }
+                return;
+            }
+            motionLayer ??= new MotionLayer();
+            bool alreadyShown = motionLayer.Shown;
+            if (motionLayer.Present(FindForm(), PointToScreen(Point.Empty), Size, g => PaintTile(g, true)))
+            {
+                if (!alreadyShown) Invalidate();
+            }
+            else { layerFailed = true; Invalidate(); }
+        }));
+    }
+
     protected override void OnPaint(PaintEventArgs e)
     {
-        var g = e.Graphics;
+        if (Theme.BlurOn && !Theme.SnapshotMatte.HasValue)
+        {
+            if (MotionActive && !layerFailed && Visible)
+            {
+                QueueMotionFrame();
+                if (motionLayer?.Shown == true)
+                {
+                    // Clear the native HWND; the compositor owns the moving
+                    // glyphs, pulse and border with real per-pixel alpha.
+                    Theme.FillBg(e.Graphics, ClientRectangle, filled ? Theme.Shade(Theme.Accent, .76) : Theme.Bg);
+                    return;
+                }
+                // Until the first layer is ready, keep the original tile.
+                PaintTile(e.Graphics, false);
+                return;
+            }
+
+            if (motionLayer?.Shown == true) { motionLayer.Hide(); Invalidate(); }
+        }
+
+        PaintTile(e.Graphics, !(Theme.BlurOn && layerFailed && !Theme.SnapshotMatte.HasValue));
+    }
+
+    void PaintTile(Graphics g, bool animate)
+    {
         bool on = Enabled;
         var face = ClientRectangle;
         Color back = filled ? Theme.Shade(Theme.Accent, 0.76) : Theme.Bg;
@@ -395,7 +470,7 @@ sealed class Tile : Control
             Reveal.FillGlow(g, p, Radius, filled ? 55 : 36, hover);
 
         // Press pulse is separate from hover and stays anchored at mouse-down.
-        if (on && pulseFrame >= 0) TilePulse.Draw(g, pressPoint, Height, pulseFrame);
+        if (on && animate && pulseFrame >= 0) TilePulse.Draw(g, pressPoint, Height, pulseFrame);
 
         // The edge never shrinks or tilts, even while the content is pressed.
         if (on && Reveal.Center(this) is Point borderPoint)
@@ -405,13 +480,15 @@ sealed class Tile : Control
             Reveal.BorderGlow(g, face, borderPoint, Radius, alpha, inside ? 2 : 1);
         }
 
-        if (!e.ClipRectangle.IntersectsWith(Rectangle.Inflate(ClientRectangle, -2, -2))) return;
         Color iconCol = !on ? Color.FromArgb(90, 90, 90) : (filled ? Color.White : Theme.Accent);
         Color titleCol = !on ? Color.FromArgb(110, 110, 110) : Color.White;
         Color subCol = !on ? Color.FromArgb(90, 90, 90) : (filled ? Color.FromArgb(245, 215, 220) : Theme.SubText);
 
-        if (press <= .015 || Width <= 0 || Height <= 0)
+        if (!animate || Width <= 0 || Height <= 0 ||
+            (press <= .015 && pulseFrame < 0 && !Theme.SnapshotMatte.HasValue))
             PaintContents(g, iconCol, titleCol, subCol);
+        else if (press <= .015)
+            g.DrawImageUnscaled(ContentLayer(iconCol, titleCol, subCol), 0, 0);
         else
         {
             // Cached glyph + labels only; an inexpensive three-point projection
@@ -436,8 +513,14 @@ sealed class Tile : Control
         {
             pressPoint = new Point(Width / 4, Height / 4);
             press = .8; pulseFrame = 35;
-            using var frame = new Bitmap(Width, Height);
-            DrawToBitmap(frame, ClientRectangle);
+            using var frame = new Bitmap(Width, Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            using (var g = Graphics.FromImage(frame)) PaintTile(g, true);
+            if (Theme.BlurOn && !filled)
+            {
+                if (frame.GetPixel(Width - 1, Height - 1).A > 8 ||
+                    frame.GetPixel(pressPoint.X, pressPoint.Y).A == 0)
+                    throw new InvalidOperationException("Tile ripple lost its alpha coverage.");
+            }
         }
         finally { ResetPress(); Invalidate(); }
     }
@@ -447,6 +530,7 @@ sealed class Tile : Control
         if (disposing)
         {
             EndHover(); ResetPress();
+            motionLayer?.Dispose(); motionLayer = null;
             contentCache?.Dispose(); contentCache = null;
         }
         base.Dispose(disposing);
@@ -1305,7 +1389,8 @@ sealed class MainForm : Form
 
         Application.AddMessageFilter(revealFilter);
         Activated += (_, _) => Reveal.Refresh();
-        Deactivate += (_, _) => Reveal.Clear();
+        Deactivate += (_, _) => { CancelVisualMotion(); Reveal.Clear(); };
+        LocationChanged += (_, _) => CancelVisualMotion();
 
         // ---- events ----
         tRec.Click += (_, _) => Toggle();
@@ -1322,8 +1407,7 @@ sealed class MainForm : Form
         tglBlur.CheckedChanged += (_, _) =>
         {
             Theme.BlurOn = tglBlur.Checked;
-            if (NativeBackdrop.SupportsMica) ApplyTheme();
-            else { ApplyBlur(); Invalidate(true); }
+            ApplyTheme(); // update every panel on both OS versions, not only DWM
         };
         btnMin.Click += (_, _) => WindowState = FormWindowState.Minimized;
         btnClose.Click += (_, _) => Close();
@@ -1332,8 +1416,13 @@ sealed class MainForm : Form
         cbFps.SelectedIndexChanged += (_, _) => UpdateSummary();
         chkFixedFps.CheckedChanged += (_, _) => UpdateSummary();
         timer.Tick += (_, _) => UpdateRecordingClock();
-        VisibleChanged += (_, _) => { if (!Visible && pageMotion.Running) FinishPageMotion(); SyncRecordingClock(); };
-        Resize += (_, _) => { if (WindowState == FormWindowState.Minimized && pageMotion.Running) FinishPageMotion(); SyncRecordingClock(); };
+        VisibleChanged += (_, _) =>
+        {
+            if (!Visible) CancelVisualMotion();
+            else TryOpeningMotion();
+            SyncRecordingClock();
+        };
+        Resize += (_, _) => { if (WindowState == FormWindowState.Minimized) CancelVisualMotion(); SyncRecordingClock(); };
 
         tray.Visible = false;
         tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) RestoreFromTray(); };
@@ -1378,7 +1467,11 @@ sealed class MainForm : Form
         var drag = new WindowDrag(this, titleBar);
         titleBar.MouseDown += (_, e) =>
         {
-            if (e.Button == MouseButtons.Left) drag.Begin(e.Location, Theme.BlurOn && !Theme.MicaActive);
+            if (e.Button == MouseButtons.Left)
+            {
+                CancelVisualMotion();
+                drag.Begin(e.Location, Theme.BlurOn && !Theme.MicaActive);
+            }
         };
 
         btnClose.SetBounds(W - 2 - 46, 0, 46, TITLE_H);
@@ -1633,8 +1726,8 @@ sealed class MainForm : Form
 
     void ApplyTheme()
     {
-        if (pageMotion.Running) FinishPageMotion();
-        foreach (var p in new[] { home, pageSource, pageSettings, panelRec, panelPers, titleBar }) p.BackColor = Theme.Bg;
+        CancelVisualMotion();
+        foreach (var p in new[] { home, pageSource, pageSettings, panelRec, panelPers, panelUpd, titleBar }) p.BackColor = Theme.Bg;
         ApplyBlur();
         Invalidate(true);
     }
@@ -1678,13 +1771,21 @@ sealed class MainForm : Form
     }
 
     Panel currentPage;
+    bool openingMotionAttempted;
     int currentTab = -1;
     readonly Dictionary<Control, Point> homePos = new();   // resting position of every animated control
+
+    void CancelVisualMotion()
+    {
+        if (pageMotion.Running) FinishPageMotion();
+        foreach (var tile in new[] { tRec, tSource, tVideos, tSettings }) tile.CancelMotion();
+    }
 
     void FinishPageMotion()
     {
         pageMotion.Stop();
         foreach (var p in new[] { home, pageSource, pageSettings }) p.Visible = p == currentPage;
+        currentPage?.Invalidate(true); // do not leave pixels from the scaled snapshot
         if (Visible && !IsDisposed) Reveal.Refresh();
     }
 
@@ -1700,7 +1801,8 @@ sealed class MainForm : Form
         if (currentPage == target) return;
         var previous = currentPage;
         currentPage = target;
-        // Preserve immediate startup, hotkey/recording and reduced-motion behavior.
+        // The first opening is animated separately once the form is visible.
+        // Hotkey/recording and reduced-motion paths remain immediate.
         bool animate = previous != null && Visible && WindowState == FormWindowState.Normal &&
             !recording && rec == null && SystemInformation.IsMenuAnimationEnabled;
         if (!animate)
@@ -1715,6 +1817,8 @@ sealed class MainForm : Form
         {
             RestorePagePosition(previous);
             RestorePagePosition(target);
+            if (previous == pageSettings || target == pageSettings)
+                foreach (var panel in new[] { panelRec, panelPers, panelUpd }) RestorePagePosition(panel);
             Reveal.Clear();
             oldImage = PageTransition.CapturePage(previous, Theme.BlurOn);
             // DrawToBitmap requires children to be visible. No message-loop
@@ -1734,6 +1838,40 @@ sealed class MainForm : Form
         }
         finally { oldImage?.Dispose(); newImage?.Dispose(); }
         FinishPageMotion();
+    }
+
+    void BeginOpeningMotion()
+    {
+        // No outgoing page exists on launch. Reuse the same incoming scale
+        // and fade curve, alpha capture and backdrop-safe compositor as Home.
+        Bitmap snapshot = null;
+        try
+        {
+            Reveal.Clear();
+            snapshot = PageTransition.CapturePage(home, Theme.BlurOn);
+            pageMotion.Start(null, snapshot, home.Bounds);
+            snapshot = null;
+            home.Visible = false;
+        }
+        finally { snapshot?.Dispose(); }
+    }
+
+    void TryOpeningMotion()
+    {
+        if (openingMotionAttempted || Program.SmokeTest || !Visible ||
+            !home.Visible || currentPage != home) return;
+        openingMotionAttempted = true; // do not replay on tray restore
+        if (WindowState != FormWindowState.Normal || recording || rec != null ||
+            !SystemInformation.IsMenuAnimationEnabled) return;
+        try
+        {
+            BeginOpeningMotion();
+        }
+        catch
+        {
+            // Unsupported alpha capture must never block startup.
+            FinishPageMotion();
+        }
     }
 
     // Slide the visible panel, skipping ticks that round to the same pixel.
@@ -1771,8 +1909,19 @@ sealed class MainForm : Form
                     Reveal.VerifyCrossTile(tRec, tSource);
                     Reveal.VerifyExclusiveHover(btnMin, btnClose);
                     tRec.VerifyMotionFrame();
-                    VerifyPageMotion();
+                    tSettings.VerifyMotionFrame();
+                    try { VerifyOpeningMotion(); VerifyPageMotion(); }
+                    catch (PageTransition.TransparentCaptureException)
+                    {
+                        // A hosted runner may not provide a usable transparent
+                        // WM_PRINT surface. Verify the solid path and allow the
+                        // normal runtime instant-navigation fallback.
+                        bool before = tglBlur.Checked;
+                        try { tglBlur.Checked = false; VerifyOpeningMotion(); VerifyPageMotion(); }
+                        finally { tglBlur.Checked = before; }
+                    }
                 }
+                VerifyBackdropPanelColors();
                 if (Theme.MicaActive && !NativeBackdrop.IsMicaConfigured(Handle))
                     throw new InvalidOperationException("DWM did not retain the native Mica backdrop.");
                 if (NativeBackdrop.SupportsMica)
@@ -1788,10 +1937,45 @@ sealed class MainForm : Form
             }));
             return;
         }
+        // Fallback for frameworks that report visibility before children
+        // become visible. The one-shot guard prevents a duplicate animation.
+        TryOpeningMotion();
         if (cbSource.SelectedIndex == 2) BeginInvoke(new Action(RefreshWindows));
         updTimer.Start();
         _ = CheckUpdate();
-        Entrance(home, 0, 56);   // opening animation
+    }
+
+    void VerifyBackdropPanelColors()
+    {
+        bool before = Theme.BlurOn;
+        bool oldAccent = tglBg.Checked;
+        try
+        {
+            tglBg.Checked = true;
+            foreach (bool state in new[] { false, true })
+            {
+                tglBlur.Checked = state;
+                if (new[] { home, pageSource, pageSettings, panelRec, panelPers, panelUpd, titleBar }
+                    .Any(p => p.BackColor.ToArgb() != Theme.Bg.ToArgb()))
+                    throw new InvalidOperationException("Backdrop panel colors are not synchronized.");
+            }
+        }
+        finally { tglBlur.Checked = before; tglBg.Checked = oldAccent; }
+    }
+
+    void VerifyOpeningMotion()
+    {
+        try
+        {
+            BeginOpeningMotion();
+            if (!pageMotion.Running || home.Visible)
+                throw new InvalidOperationException("Opening animation did not take ownership of the Home page.");
+            using var frame = new Bitmap(pageMotion.Width, pageMotion.Height);
+            pageMotion.VerifyMidFrame(frame);
+        }
+        finally { FinishPageMotion(); }
+        if (!home.Visible || pageMotion.Running || pageMotion.Visible)
+            throw new InvalidOperationException("Opening animation did not restore live Home.");
     }
 
     void VerifyPageMotion()
@@ -1806,7 +1990,6 @@ sealed class MainForm : Form
             pageMotion.Start(a, b, home.Bounds); a = null; b = null;
             home.Visible = false; pageSettings.Visible = false;
             using var frame = new Bitmap(pageMotion.Width, pageMotion.Height);
-            pageMotion.DrawToBitmap(frame, pageMotion.ClientRectangle);
             pageMotion.VerifyMidFrame(frame);
             FinishPageMotion();
             if (!home.Visible || pageMotion.Running || pageMotion.Visible || pageSettings.Visible)
@@ -1986,7 +2169,7 @@ sealed class MainForm : Form
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
-        pageMotion.Stop();
+        CancelVisualMotion();
         if (!Program.SmokeTest)
         {
             SaveSettings();
