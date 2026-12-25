@@ -29,6 +29,8 @@
 
   <ItemGroup>
     <None Update="ScreenRec-Diagnose.cmd" CopyToPublishDirectory="PreserveNewest" />
+    <EmbeddedResource Include="Assets/UpdateIconWhite.png" LogicalName="ScreenRec.UpdateIconWhite.png" />
+    <EmbeddedResource Include="Assets/UpdateIconBlack.png" LogicalName="ScreenRec.UpdateIconBlack.png" />
     <PackageReference Include="ScreenRecorderLib" Version="6.6.0" />
   </ItemGroup>
 

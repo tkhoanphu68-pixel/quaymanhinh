@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<featureUpdate schemaVersion="1" version="4.0.0">
+  <title>ScreenRec 4.0 is ready</title>
+  <description>Discover the new recording features, interface improvements and performance updates.</description>
+  <primary label="Download and install" action="install" />
+  <secondary label="Release notes" action="details" />
+</featureUpdate>

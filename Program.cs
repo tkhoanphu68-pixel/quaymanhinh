@@ -88,47 +88,6 @@ static class Program
     }
 }
 
-// ============================ Software update (GitHub Releases) ============================
-record UpdateInfo(Version Version, string Url);
-
-static class Updater
-{
-    const string Api = "https://api.github.com/repos/tkhoanphu68-pixel/quaymanhinh/releases/latest";
-    public static readonly string Current = typeof(Updater).Assembly.GetName().Version.ToString(3);
-    static readonly System.Net.Http.HttpClient http = Create();
-
-    static System.Net.Http.HttpClient Create()
-    {
-        var c = new System.Net.Http.HttpClient();
-        c.DefaultRequestHeaders.UserAgent.ParseAdd("ScreenRec");
-        return c;
-    }
-
-    public static async System.Threading.Tasks.Task<UpdateInfo> Check()
-    {
-        using var doc = System.Text.Json.JsonDocument.Parse(await http.GetStringAsync(Api));
-        var v = Version.Parse(doc.RootElement.GetProperty("tag_name").GetString().TrimStart('v'));
-        if (v <= Version.Parse(Current)) return null;
-        foreach (var a in doc.RootElement.GetProperty("assets").EnumerateArray())
-            if (a.GetProperty("name").GetString() == "ScreenRec-Setup.exe")
-                return new UpdateInfo(v, a.GetProperty("browser_download_url").GetString());
-        return null;
-    }
-
-    public static async System.Threading.Tasks.Task<string> Download(UpdateInfo u)
-    {
-        string file = Path.Combine(Path.GetTempPath(), $"ScreenRec-Setup-{u.Version}.exe");
-        using (var res = await http.GetAsync(u.Url, System.Net.Http.HttpCompletionOption.ResponseHeadersRead))
-        {
-            res.EnsureSuccessStatusCode();
-            using var f = File.Create(file + ".part");
-            await res.Content.CopyToAsync(f);
-        }
-        File.Move(file + ".part", file, true);
-        return file;
-    }
-}
-
 // ================================ Theme ================================
 static class Theme
 {
@@ -562,6 +521,17 @@ sealed class RevealButton : Control
     protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { pressed = true; Invalidate(); } base.OnMouseDown(e); }
     protected override void OnMouseUp(MouseEventArgs e) { pressed = false; Invalidate(); base.OnMouseUp(e); }
 
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (TabStop && Enabled && (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Space))
+        {
+            e.SuppressKeyPress = true;
+            OnClick(EventArgs.Empty);
+            return;
+        }
+        base.OnKeyDown(e);
+    }
+
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
@@ -591,7 +561,9 @@ sealed class RevealButton : Control
         TextRenderer.DrawText(g, Text, Font, ClientRectangle,
             on ? Color.White : Color.FromArgb(110, 110, 110),
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
-            TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
+            TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+        if (TabStop && Focused && ShowFocusCues)
+            ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(ClientRectangle, -3, -3));
     }
 }
 
@@ -1436,6 +1408,7 @@ sealed class MainForm : Form
         // Loading a saved "blur=0" still takes precedence.
         if (NativeBackdrop.SupportsMica) tglBlur.Checked = true;
         if (!Program.SmokeTest) LoadSettings();
+        settingsReady = true;
         ApplyTheme();
         txtFolder.Text = outDir;
         UpdateFreeSpace();
@@ -1635,85 +1608,245 @@ sealed class MainForm : Form
         tglBg.CheckedChanged += (_, _) => { Theme.BgFollow = tglBg.Checked; ApplyTheme(); };
         sldOpacity.Changed += () => { Theme.Opacity = sldOpacity.Value; ApplyTheme(); };
 
-        // ---- Software update tab ----
+        // ---- Software update / About ----
         tabUpd.SetBounds(304, 68, 160, 34);
-        panelUpd.SetBounds(0, 112, W - 2, 336); panelUpd.BackColor = Theme.Bg;
-        lblUpd.SetBounds(40, 14, 600, 48); lblUpd.Text = "Current version: " + Updater.Current + " Re";
-        btnCheck.SetBounds(40, 72, 180, 32); btnUpdate.SetBounds(232, 72, 140, 32); btnUpdate.Enabled = false;
-        panelUpd.Controls.Add(new Label { Text = "Automatic updates", Left = 40, Top = 129, Width = 165, BackColor = Color.Transparent });
-        tglAuto.Location = new Point(210, 124);
-        panelUpd.Controls.AddRange(new Control[] { lblUpd, btnCheck, btnUpdate, tglAuto });
-        pageSettings.Controls.AddRange(new Control[] { tabUpd, panelUpd });
+        tabAbout.SetBounds(480, 68, 105, 34);
+        panelUpd.SetBounds(0, 112, W - 2, 336);
+        panelAbout.SetBounds(0, 112, W - 2, 336);
+        panelUpd.BackColor = panelAbout.BackColor = Theme.Bg;
+        featureCard.SetBounds(40, 6, 678, 152);
+        featureCard.Visible = false;
+        statusUpdate.SetBounds(40, 12, 678, 78);
+        btnCheck.SetBounds(40, 100, 180, 32);
+        btnUpdate.SetBounds(232, 100, 180, 32);
+        btnReleaseHistory.SetBounds(424, 100, 146, 32);
+        lblAutoTitle.SetBounds(40, 160, 490, 25);
+        lblAutoHint.SetBounds(40, 185, 520, 23);
+        tglAuto.SetBounds(590, 160, 116, 32);
+        panelUpd.Controls.AddRange(new Control[] { featureCard, statusUpdate, btnCheck,
+            btnUpdate, btnReleaseHistory, lblAutoTitle, lblAutoHint, tglAuto });
+
+        aboutDisplay.SetBounds(40, 6, 678, 274);
+        aboutDisplay.SetIcon(Icon);
+        btnProject.SetBounds(40, 287, 166, 32);
+        lblCopyright.SetBounds(222, 291, 496, 24);
+        panelAbout.Controls.AddRange(new Control[] { aboutDisplay, btnProject, lblCopyright });
+
+        pageSettings.Controls.AddRange(new Control[] { tabUpd, tabAbout, panelUpd, panelAbout });
         tabUpd.Click += (_, _) => ShowSettingsTab(2);
+        tabAbout.Click += (_, _) => ShowSettingsTab(3);
         btnCheck.Click += async (_, _) => await CheckUpdate();
         btnUpdate.Click += async (_, _) => await InstallUpdate();
-        tglAuto.CheckedChanged += (_, _) => SaveSettings();
+        btnReleaseHistory.Click += (_, _) => OpenProjectUrl(Updater.ReleasesUrl);
+        btnProject.Click += (_, _) => OpenProjectUrl(Updater.RepositoryUrl);
+        featureCard.Install += async () => await InstallUpdate();
+        featureCard.Secondary += action =>
+        {
+            if (pending == null) return;
+            if (action == FeatureAction.Details) OpenProjectUrl(pending.ReleaseUrl.AbsoluteUri);
+            else
+            {
+                dismissedFeatureVersion = pending.Version;
+                LayoutUpdatePanel(false);
+                RefreshUpdateControls();
+            }
+        };
+        tglAuto.CheckedChanged += (_, _) => { if (settingsReady && !Program.SmokeTest) SaveSettings(); };
         updTimer.Tick += async (_, _) => await CheckUpdate();
-
+        LayoutUpdatePanel(false);
+        RefreshUpdateControls();
         ShowSettingsTab(0);
     }
 
     readonly PivotTab tabUpd = new() { Text = "Software update" };
-    readonly Surface panelUpd = new();
-    readonly Label lblUpd = new() { BackColor = Color.Transparent };
-    readonly RevealButton btnCheck = new() { Text = "Check for updates", BaseColor = Theme.Button };
-    readonly RevealButton btnUpdate = new() { Text = "Update now", BaseColor = Theme.Button };
+    readonly PivotTab tabAbout = new() { Text = "About" };
+    readonly Surface panelUpd = new(), panelAbout = new();
+    readonly UpdateStatusDisplay statusUpdate = new();
+    readonly FeatureUpdateCard featureCard = new();
+    readonly AboutDisplay aboutDisplay = new();
+    readonly RevealButton btnCheck = new() { Text = "Check for updates", BaseColor = Theme.Button, TabStop = true };
+    readonly RevealButton btnUpdate = new() { Text = "Download and install", Bordered = true, TabStop = true };
+    readonly RevealButton btnReleaseHistory = new() { Text = "Release history", BaseColor = Theme.Button, TabStop = true };
+    readonly RevealButton btnProject = new() { Text = "GitHub project", BaseColor = Theme.Button, TabStop = true };
+    readonly Label lblAutoTitle = new() { Text = "Automatic updates", BackColor = Color.Transparent, Font = new Font("Segoe UI", 11f) };
+    readonly Label lblAutoHint = new() { Text = "Install routine releases when recording is idle.", ForeColor = Theme.SubText, BackColor = Color.Transparent };
+    readonly Label lblCopyright = new() { Text = "© 2026 Nguyen Khoi Nguyen (FluxCM)", ForeColor = Theme.SubText, BackColor = Color.Transparent };
     readonly ToggleSwitch tglAuto = new();
     readonly System.Windows.Forms.Timer updTimer = new() { Interval = 30 * 60 * 1000 };
+    readonly CancellationTokenSource updateLifetime = new();
+    readonly FeatureUpdateService featureUpdates = new();
     UpdateInfo pending;
     string downloaded;
-    bool updating;
+    Version dismissedFeatureVersion;
+    DateTime? lastUpdateCheck;
+    bool checking, updating, featureShown, settingsReady;
+    UpdateState updateState;
+
+    void OpenProjectUrl(string url)
+    {
+        try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
+        catch { MessageBox.Show(this, "Could not open the project website.", "ScreenRec", MessageBoxButtons.OK, MessageBoxIcon.Information); }
+    }
+
+    void LayoutUpdatePanel(bool feature)
+    {
+        featureShown = feature && featureCard.Content != null;
+        featureCard.Visible = featureShown;
+        int statusY = featureShown ? 166 : 12;
+        statusUpdate.Top = statusY;
+        int actionsY = statusY + 82;
+        btnCheck.Top = btnUpdate.Top = btnReleaseHistory.Top = actionsY;
+        btnReleaseHistory.Left = featureShown || pending == null ? 232 : 424;
+        lblAutoTitle.Top = actionsY + (featureShown ? 39 : 57);
+        lblAutoHint.Top = lblAutoTitle.Top + 23;
+        tglAuto.Top = lblAutoTitle.Top + 4;
+        panelUpd.Invalidate(true);
+    }
+
+    void RefreshUpdateControls()
+    {
+        bool busy = checking || updating;
+        btnCheck.Enabled = !busy;
+        btnCheck.Text = checking ? "Checking..." : "Check for updates";
+        btnUpdate.Visible = !featureShown && pending != null;
+        btnUpdate.Enabled = !busy && pending != null;
+        featureCard.SetBusy(busy);
+    }
+
+    void SetUpdateState(UpdateState state, string title, string detail, int progress = -2)
+    {
+        updateState = state;
+        statusUpdate.Set(state, title, detail, lastUpdateCheck, progress);
+    }
 
     async System.Threading.Tasks.Task CheckUpdate()
     {
-        if (updating) return;
+        if (checking || updating || updateLifetime.IsCancellationRequested) return;
+        var token = updateLifetime.Token;
+        bool auto = false;
+        checking = true;
+        RefreshUpdateControls();
+        SetUpdateState(UpdateState.Checking, "Checking for updates...", "Installed version: " + Updater.Current + " Re");
         try
         {
-            var info = await Updater.Check();
-            if (info == null) { lblUpd.Text = "You are up to date (" + Updater.Current + " Re)."; return; }
-            if (pending?.Version != info.Version) downloaded = null;
-            pending = info; btnUpdate.Enabled = true;
-            lblUpd.Text = $"New version {info.Version} Re is available (you have {Updater.Current} Re).";
-            if (!recording) lblStatus.Text = lblUpd.Text;
-            if (tglAuto.Checked) await InstallUpdate();
+            var info = await Updater.Check(token);
+            token.ThrowIfCancellationRequested();
+            lastUpdateCheck = DateTime.Now;
+            // Reset stale installer/marketing data if the release changed.
+            if (pending?.Installer != info?.Installer)
+            {
+                if (downloaded != null) { try { File.Delete(downloaded); } catch { } }
+                downloaded = null;
+            }
+            pending = info;
+            if (info == null)
+            {
+                featureUpdates.Clear();
+                featureCard.Clear();
+                LayoutUpdatePanel(false);
+                SetUpdateState(UpdateState.Current, "ScreenRec is up to date", "Installed version: " + Updater.Current + " Re");
+            }
+            else
+            {
+                FeaturePackage package = null;
+                if (info.IsFeatureRelease)
+                {
+                    SetUpdateState(UpdateState.Checking, "Preparing update information", $"ScreenRec {info.Version} Re is available");
+                    package = await featureUpdates.Load(info, token);
+                    token.ThrowIfCancellationRequested();
+                }
+                else featureUpdates.Clear();
+                bool hasCard = featureCard.SetContent(package);
+                LayoutUpdatePanel(hasCard && dismissedFeatureVersion != info.Version);
+                SetUpdateState(UpdateState.Available, "Update available",
+                    $"ScreenRec {info.Version} Re  •  Installed: {Updater.Current} Re");
+                if (!recording) lblStatus.Text = $"ScreenRec {info.Version} Re is available.";
+                // A promoted release is optional even if auto-update is enabled.
+                auto = tglAuto.Checked && !info.IsFeatureRelease;
+            }
         }
-        catch { lblUpd.Text = "Could not check for updates. Check your connection."; }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch
+        {
+            if (!token.IsCancellationRequested)
+            {
+                pending = null;
+                if (downloaded != null) { try { File.Delete(downloaded); } catch { } }
+                downloaded = null;
+                featureUpdates.Clear();
+                featureCard.Clear();
+                LayoutUpdatePanel(false);
+                SetUpdateState(UpdateState.Failed, "Could not check for updates",
+                    "Check your connection or try again later.");
+            }
+        }
+        finally
+        {
+            checking = false;
+            if (!token.IsCancellationRequested) RefreshUpdateControls();
+        }
+        if (auto && !token.IsCancellationRequested) await InstallUpdate();
     }
 
-    // download now; install only when nothing is being recorded
+    // Download now; installation still waits for recording and file finalization.
     async System.Threading.Tasks.Task InstallUpdate()
     {
-        if (updating || pending == null) return;
+        if (updating || checking || pending == null || updateLifetime.IsCancellationRequested) return;
+        var token = updateLifetime.Token;
+        var release = pending;
         updating = true;
+        RefreshUpdateControls();
         try
         {
-            if (downloaded == null)
+            if (downloaded == null || !File.Exists(downloaded))
             {
-                lblUpd.Text = $"Downloading {pending.Version} Re...";
-                downloaded = await Updater.Download(pending);
+                SetUpdateState(UpdateState.Downloading, "Downloading update...", $"ScreenRec {release.Version} Re", 0);
+                var progress = new Progress<int>(percent =>
+                {
+                    if (!token.IsCancellationRequested && updating && updateState == UpdateState.Downloading)
+                        SetUpdateState(UpdateState.Downloading, "Downloading update...",
+                            $"ScreenRec {release.Version} Re" + (percent >= 0 ? $"  •  {percent}%" : ""), percent);
+                });
+                downloaded = await Updater.Download(release, progress, token);
             }
-            if (recording || busySaving) lblUpd.Text = "Update downloaded. It will install after you stop recording.";
-            while (recording || busySaving) await System.Threading.Tasks.Task.Delay(3000);
+            token.ThrowIfCancellationRequested();
+            if (recording || busySaving)
+                SetUpdateState(UpdateState.Waiting, "Update ready", "Installation will start when the recording has been saved.", 100);
+            while (recording || busySaving) await System.Threading.Tasks.Task.Delay(3000, token);
+            token.ThrowIfCancellationRequested();
+            SetUpdateState(UpdateState.Installing, "Installing update...", $"ScreenRec {release.Version} Re");
             Process.Start(new ProcessStartInfo(downloaded, "/update") { UseShellExecute = true });
             Close();
         }
-        catch (Exception ex) { downloaded = null; lblUpd.Text = "Update failed: " + ex.Message; }
-        finally { updating = false; }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch
+        {
+            if (downloaded != null) { try { File.Delete(downloaded); } catch { } }
+            downloaded = null;
+            if (!token.IsCancellationRequested)
+                SetUpdateState(UpdateState.Failed, "Update could not be installed", "Check your connection and try again.");
+        }
+        finally
+        {
+            updating = false;
+            if (!token.IsCancellationRequested) RefreshUpdateControls();
+        }
     }
 
     bool busySaving => rec != null;   // still recording or writing the file
 
     void ShowSettingsTab(int i)
     {
-        if (currentTab == i) return;
-        if (currentTab >= 0) Entrance(i == 0 ? panelRec : i == 1 ? panelPers : panelUpd, i > currentTab ? 70 : -70, 0);
+        if (currentTab == i || i < 0 || i > 3) return;
+        var panels = new[] { panelRec, panelPers, panelUpd, panelAbout };
+        var tabs = new[] { tabRec, tabPers, tabUpd, tabAbout };
+        if (currentTab >= 0) Entrance(panels[i], i > currentTab ? 70 : -70, 0);
         currentTab = i;
-        panelRec.Visible = i == 0;
-        panelPers.Visible = i == 1;
-        panelUpd.Visible = i == 2;
-        tabUpd.Active = i == 2;
-        tabRec.Active = i == 0;
-        tabPers.Active = i == 1;
+        for (int n = 0; n < panels.Length; n++)
+        {
+            panels[n].Visible = n == i;
+            tabs[n].Active = n == i;
+        }
         Reveal.Refresh();
     }
 
@@ -1727,7 +1860,9 @@ sealed class MainForm : Form
     void ApplyTheme()
     {
         CancelVisualMotion();
-        foreach (var p in new[] { home, pageSource, pageSettings, panelRec, panelPers, panelUpd, titleBar }) p.BackColor = Theme.Bg;
+        foreach (var p in new[] { home, pageSource, pageSettings, panelRec, panelPers, panelUpd, panelAbout, titleBar }) p.BackColor = Theme.Bg;
+        btnUpdate.BaseColor = Theme.Mix(Color.FromArgb(32,32,32), Theme.Accent, .65);
+        featureCard.RefreshTheme();
         ApplyBlur();
         Invalidate(true);
     }
@@ -1818,7 +1953,7 @@ sealed class MainForm : Form
             RestorePagePosition(previous);
             RestorePagePosition(target);
             if (previous == pageSettings || target == pageSettings)
-                foreach (var panel in new[] { panelRec, panelPers, panelUpd }) RestorePagePosition(panel);
+                foreach (var panel in new[] { panelRec, panelPers, panelUpd, panelAbout }) RestorePagePosition(panel);
             Reveal.Clear();
             oldImage = PageTransition.CapturePage(previous, Theme.BlurOn);
             // DrawToBitmap requires children to be visible. No message-loop
@@ -1921,6 +2056,7 @@ sealed class MainForm : Form
                         finally { tglBlur.Checked = before; }
                     }
                 }
+                VerifyUpdateUi();
                 VerifyBackdropPanelColors();
                 if (Theme.MicaActive && !NativeBackdrop.IsMicaConfigured(Handle))
                     throw new InvalidOperationException("DWM did not retain the native Mica backdrop.");
@@ -1945,6 +2081,46 @@ sealed class MainForm : Form
         _ = CheckUpdate();
     }
 
+    void VerifyUpdateUi()
+    {
+        // Local fixture only: never contact GitHub during the smoke test.
+        if (featureShown || featureCard.Content != null)
+            throw new InvalidOperationException("Feature card must start hidden.");
+        using var stream = typeof(UpdateStatusDisplay).Assembly.GetManifestResourceStream("ScreenRec.UpdateIconWhite.png");
+        if (stream == null) throw new InvalidOperationException("Update icon is missing.");
+        using var bytes = new MemoryStream();
+        stream.CopyTo(bytes);
+        var xml = System.Text.Encoding.UTF8.GetBytes(
+            "<featureUpdate schemaVersion=\"1\"><title>ScreenRec test update</title>" +
+            "<description>Local feature card verification.</description></featureUpdate>");
+        var package = new FeaturePackage(FeatureUpdateService.ParsePage(xml, new Version(4, 0, 0)), bytes.ToArray());
+        try
+        {
+            if (!featureCard.SetContent(package)) throw new InvalidOperationException("Feature card fixture failed.");
+            LayoutUpdatePanel(true);
+            if (!featureShown || lblAutoHint.Bottom > panelUpd.Height)
+                throw new InvalidOperationException("Feature card exceeds the update page.");
+            pageSettings.Visible = true;
+            ShowSettingsTab(2);
+            RestorePagePosition(panelUpd);
+            using (var image = new Bitmap(panelUpd.Width, panelUpd.Height))
+                panelUpd.DrawToBitmap(image, panelUpd.ClientRectangle);
+            ShowSettingsTab(3);
+            RestorePagePosition(panelAbout);
+            using (var image = new Bitmap(panelAbout.Width, panelAbout.Height))
+                panelAbout.DrawToBitmap(image, panelAbout.ClientRectangle);
+        }
+        finally
+        {
+            featureCard.Clear();
+            LayoutUpdatePanel(false);
+            RefreshUpdateControls();
+            ShowSettingsTab(0);
+            RestorePagePosition(panelRec);
+            FinishPageMotion();
+        }
+    }
+
     void VerifyBackdropPanelColors()
     {
         bool before = Theme.BlurOn;
@@ -1955,7 +2131,7 @@ sealed class MainForm : Form
             foreach (bool state in new[] { false, true })
             {
                 tglBlur.Checked = state;
-                if (new[] { home, pageSource, pageSettings, panelRec, panelPers, panelUpd, titleBar }
+                if (new[] { home, pageSource, pageSettings, panelRec, panelPers, panelUpd, panelAbout, titleBar }
                     .Any(p => p.BackColor.ToArgb() != Theme.Bg.ToArgb()))
                     throw new InvalidOperationException("Backdrop panel colors are not synchronized.");
             }
@@ -2169,6 +2345,8 @@ sealed class MainForm : Form
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
+        updTimer.Stop();
+        updateLifetime.Cancel();
         CancelVisualMotion();
         if (!Program.SmokeTest)
         {
