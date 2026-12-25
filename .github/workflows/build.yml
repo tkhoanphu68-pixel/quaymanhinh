@@ -115,5 +115,10 @@ jobs:
           $manifest = [ordered]@{ schemaVersion = 1; tag_name = $tag; draft = $false; prerelease = $false; assets = $metadata }
           $manifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath "setup/update.json" -Encoding utf8
           $assets += "setup/update.json"
-          gh release create "v$env:VER" @assets --title "ScreenRec $env:VER Re" --notes "ScreenRec $env:VER Re - FluxCM" --latest
+          $notes = "release-assets/RELEASE-NOTES.md"
+          if (Test-Path -LiteralPath $notes -PathType Leaf) {
+            gh release create "v$env:VER" @assets --title "ScreenRec $env:VER Re" --notes-file $notes --latest
+          } else {
+            gh release create "v$env:VER" @assets --title "ScreenRec $env:VER Re" --notes "ScreenRec $env:VER Re - FluxCM" --latest
+          }
           if ($LASTEXITCODE -ne 0) { throw "Release publication failed." }
