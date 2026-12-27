@@ -46,8 +46,17 @@ internal sealed class LanguagePicker : Form
         heading.BackColor=Color.Transparent;
         var drag=new WindowDrag(this,heading);
         heading.MouseDown+=(_,e)=>{if(e.Button==MouseButtons.Left)drag.Begin(e.Location);};
-        // Deliberately opaque: GDI list scrolling lags on Acrylic/Mica, and applying
-        // a backdrop after the window has opened makes it flash.
+        // Set before the window is visible, so it never flashes opaque first.
+        HandleCreated+=(_,_)=>{
+#if NETFRAMEWORK
+            if(Hardware.Accelerated && !NativeBackdrop.TryMica(Handle))
+                ScreenRecSetup.Blur.Set(Handle,ScreenRecSetup.Blur.Acrylic,Color.Black,195);
+#else
+            // Follow the app's blur switch.
+            if(Theme.BlurOn && !NativeBackdrop.TryMica(Handle))
+                Blur.Set(Handle,Blur.Acrylic,Theme.BlurTint(),Theme.Opacity*255/100);
+#endif
+        };
         foreach (var item in L.Languages) list.Items.Add(item);
         accept = new Button { Left = 184, Top = 327, Width = 118, Height = 34,
             FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(32,106,73), ForeColor = Color.White,
