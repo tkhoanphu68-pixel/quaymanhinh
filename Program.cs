@@ -197,7 +197,7 @@ static class Anim
     }
 
     static readonly List<Job> jobs = new();
-    static System.Windows.Forms.Timer timer;
+    static FrameClock timer;
     static bool highResolution;
     [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint period);
     [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint period);
@@ -224,7 +224,7 @@ static class Anim
         jobs.Add(new Job { Key = key, Duration = durationMs, Delay = delayMs, Step = step, Linear = linear });
         if (timer == null)
         {
-            timer = new System.Windows.Forms.Timer { Interval = 15 };
+            timer = new FrameClock();
             timer.Tick += (_, _) => Tick();
         }
         if (!timer.Enabled)

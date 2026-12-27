@@ -20,7 +20,7 @@ static class Reveal
 
     // Mouse reports can arrive much faster than Windows can present frames.
     // Sample immediately, then at most once per tick, including the final move.
-    static readonly System.Windows.Forms.Timer frame = new System.Windows.Forms.Timer { Interval = 15 };
+    static readonly FrameClock frame = new FrameClock();
     static bool pending, paused;
 
     public static void Pause()
@@ -273,4 +273,46 @@ sealed class RevealFilter : IMessageFilter
         else if (m.Msg == WM_MOUSELEAVE) Reveal.Refresh();
         return false;
     }
+}
+
+// One tick per composed frame, so 60/120/240 Hz screens each get their own rate.
+// (A WinForms Timer only fires every 16-31 ms.) Tick runs on the UI thread.
+sealed class FrameClock : IDisposable
+{
+    [DllImport("dwmapi.dll")] static extern int DwmFlush();
+    volatile int run;
+    public bool Enabled { get; private set; }
+    public event EventHandler Tick;
+
+    public void Start()
+    {
+        if (Enabled) return;
+        Enabled = true;
+        int mine = ++run;
+        var ui = System.Threading.SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
+        new System.Threading.Thread(() =>
+        {
+            var done = new System.Threading.ManualResetEventSlim();
+            var watch = new System.Diagnostics.Stopwatch();
+            while (run == mine)
+            {
+                watch.Restart();
+                if (DwmFlush() != 0) System.Threading.Thread.Sleep(15);
+                // Never spin if DwmFlush returns at once (display off, remote session).
+                else if (watch.Elapsed.TotalMilliseconds < 1) System.Threading.Thread.Sleep(3);
+                if (run != mine) break;
+                done.Reset();
+                ui.Post(_ =>
+                {
+                    try { if (run == mine) Tick?.Invoke(this, EventArgs.Empty); }
+                    finally { done.Set(); }
+                }, null);
+                // At most one tick queued: a slow frame is dropped, never piled up.
+                while (!done.Wait(100) && run == mine) { }
+            }
+        }) { IsBackground = true }.Start();
+    }
+
+    public void Stop() { Enabled = false; run++; }
+    public void Dispose() => Stop();
 }

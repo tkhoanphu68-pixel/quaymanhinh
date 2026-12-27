@@ -2,7 +2,7 @@ using System.Diagnostics;
 
 sealed partial class MainForm
 {
-    readonly System.Windows.Forms.Timer tintTimer = new(){Interval=15};
+    readonly FrameClock tintTimer = new();
     long tickColor;
     readonly double[] shownColor = new double[4];
     Color desiredAccent;

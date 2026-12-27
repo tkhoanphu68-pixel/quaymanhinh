@@ -13,7 +13,7 @@ internal sealed class UpdateStatusDisplay : Control
     static readonly Rectangle GlyphBounds = new(0, 0, 76, 78);
     static readonly RectangleF OrbitBounds = new(5, 6, 64, 64);
     static readonly Color Track = Color.FromArgb(92, 92, 96);
-    readonly System.Windows.Forms.Timer ringClock = new() { Interval = 15 };
+    readonly FrameClock ringClock = new();
     Bitmap white;
     Form owner;
     string heading = L.T("Software updates"), detail = L.T("Installed version:") + " " + Updater.Current;
