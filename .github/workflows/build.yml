@@ -5,7 +5,7 @@ concurrency: release
 on: [push, workflow_dispatch]
 jobs:
   build:
-    runs-on: windows-latest
+    runs-on: windows-2022
     env:
       PFX: ${{ secrets.SIGN_PFX_BASE64 }}
       PFXPASS: ${{ secrets.SIGN_PFX_PASSWORD }}
@@ -24,11 +24,9 @@ jobs:
           $patches = @($tags | ForEach-Object { if ($_ -match $pattern) { [int]$Matches[1] } })
           $n = if ($patches.Count) { ($patches | Measure-Object -Maximum).Maximum + 1 } else { 0 }
           "VER=$series.$n" >> $env:GITHUB_ENV
-      - run: dotnet publish ScreenRec.csproj -c Release -r win-x64 -p:Platform=x64 --self-contained true -p:Version=${{ env.VER }} -o app
-      - run: dotnet build Installer/Installer.csproj -c Release -p:Version=${{ env.VER }} -o setup
-      - name: Include native x64 runtime for ScreenRecorderLib
+      - name: Build capture engine, native modules, app and setup
         shell: pwsh
-        run: ./Installer/copy-runtime.ps1 -AppDir app -Required
+        run: ./build.ps1 -Version $env:VER -CI
       - name: Sign, pack, sign installer
         shell: pwsh
         run: |
@@ -40,7 +38,7 @@ jobs:
             & $tool sign /f cert.pfx /p $env:PFXPASS /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $files
             if ($LASTEXITCODE) { throw "signing failed" }
           }
-          Sign @("app/ScreenRec.exe", "app/ScreenRec.dll", "app/Uninstall.exe")
+          Sign @("app/ScreenRec.exe", "app/ScreenRec.dll", "app/Uninstall.exe","app/UpdateAgent.exe","app/FeaturePage.dll","app/Visuals.dll","app/ScreenRecorderLib.dll")
           Compress-Archive -Path "app\*" -DestinationPath payload.zip -Force
           ./Installer/append-payload.ps1 -Exe setup/ScreenRec-Setup.exe -Zip payload.zip
           Sign @("setup/ScreenRec-Setup.exe")
@@ -51,22 +49,36 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $probe = Join-Path $env:RUNNER_TEMP "screenrec-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
           Expand-Archive -LiteralPath payload.zip -DestinationPath $probe -Force
-          $files = 'ScreenRec.exe','ScreenRec.dll','ScreenRecorderLib.dll','hostfxr.dll','coreclr.dll','System.Windows.Forms.dll',
+          $files = 'ScreenRec.exe','ScreenRec.dll','Visuals.dll','UpdateAgent.exe','FeaturePage.dll','Notification.png','ScreenRecorderLib.dll','hostfxr.dll','coreclr.dll','System.Windows.Forms.dll',
                    'msvcp140.dll','concrt140.dll','vcruntime140.dll','vcruntime140_1.dll'
           foreach ($name in $files) {
             if (!(Test-Path -LiteralPath (Join-Path $probe $name) -PathType Leaf)) { throw "Missing in installer payload: $name" }
           }
           $exe = Join-Path $probe 'ScreenRec.exe'
-          $process = Start-Process -FilePath $exe -WorkingDirectory $probe -ArgumentList '--smoke-test' -PassThru
-          if (!$process.WaitForExit(30000)) {
-            $process.Kill()
-            throw 'ScreenRec window did not finish its startup test in 30 seconds.'
+          foreach ($cpu in '0','1') {
+            $env:SCREENREC_CPU=$cpu
+            $process = Start-Process -FilePath $exe -WorkingDirectory $probe -ArgumentList '--smoke-test' -PassThru
+            if (!$process.WaitForExit(30000)) {
+              $process.Kill()
+              throw 'ScreenRec window did not finish its startup test in 30 seconds.'
+            }
+            if ($process.ExitCode -ne 0) {
+              $log = Join-Path $env:APPDATA 'ScreenRec\smoke-test.log'
+              if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 35 }
+              throw "ScreenRec startup failed, exit code $($process.ExitCode)"
+            }
           }
-          if ($process.ExitCode -ne 0) {
-            $log = Join-Path $env:APPDATA 'ScreenRec\smoke-test.log'
-            if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 35 }
-            throw "ScreenRec startup failed, exit code $($process.ExitCode)"
-          }
+          $request = @{Markup=(Get-Content docs/page.example.html -Raw); Language='en'; Version='4.0.0'; Accent='#00ddcc'} | ConvertTo-Json -Compress
+          $request | Set-Content -Encoding utf8NoBOM -Path banner-input.json
+          $p = Start-Process -FilePath $exe -WorkingDirectory $probe -ArgumentList '--banner-worker' -RedirectStandardInput banner-input.json -RedirectStandardOutput banner-result.txt -PassThru
+          if (!$p.WaitForExit(12000)) { $p.Kill(); throw 'HTML test timed out' }
+          if ($p.ExitCode -ne 0 -or (Get-Content banner-result.txt -Raw) -notmatch '^iVBOR') { throw 'Banner PNG test failed' }
+      - name: Store build for testing
+        uses: actions/upload-artifact@v4
+        with:
+          name: ScreenRec-${{ env.VER }}-win-x64
+          path: setup/ScreenRec-Setup.exe
+          if-no-files-found: error
       - name: Publish release
         shell: pwsh
         env: { GH_TOKEN: "${{ github.token }}" }
@@ -74,7 +86,12 @@ jobs:
           $assets = @("setup/ScreenRec-Setup.exe")
           $thumb = "release-assets/thumbnail.tbn"
           $page = "release-assets/page.xml"
-          if ((Test-Path $thumb -PathType Leaf) -and (Test-Path $page -PathType Leaf)) {
+          $html = "release-assets/page.html"
+          if ((Test-Path $html) -and (Test-Path $page)) { throw 'Select one of page.html and page.xml.' }
+          if (Test-Path $html -PathType Leaf) {
+            if (!(Test-Path $thumb -PathType Leaf) -or (Get-Item $thumb).Length -gt 4MB -or (Get-Item $html).Length -gt 32KB) { throw 'Invalid HTML banner assets.' }
+            $assets += @($thumb,$html)
+          } elseif ((Test-Path $thumb -PathType Leaf) -and (Test-Path $page -PathType Leaf)) {
             try {
               if ((Get-Item $thumb).Length -gt 4MB -or (Get-Item $page).Length -gt 32KB) {
                 throw "Feature assets exceed supported sizes."
@@ -96,9 +113,9 @@ jobs:
               if (!$target -or $target -eq $env:VER) {
                 $assets += @($thumb, $page)
               } else { Write-Host "Feature assets target $target, not $env:VER; publishing routine release." }
-            } catch { Write-Warning "Feature assets skipped: $_" }
+            } catch { throw "Invalid banner. $_" }
           } elseif ((Test-Path $thumb) -or (Test-Path $page)) {
-            Write-Warning "Feature assets must contain both thumbnail.tbn and page.xml."
+            throw "Provide thumbnail.tbn and exactly one page, or omit both."
           }
           # Generate a static, checksum-verified manifest alongside every release.
           # Clients fetch /releases/latest/download/update.json without REST API quota.
