@@ -260,6 +260,8 @@ internal sealed class PageTransition : Control
         catch { result.Dispose(); throw; }
     }
 
+    IntPtr gpu;
+    System.Windows.Forms.Timer completion;
     public void Start(Bitmap oldPage, Bitmap newPage, Rectangle bounds)
     {
         Stop();
@@ -269,6 +271,16 @@ internal sealed class PageTransition : Control
         Visible = true;
         BringToFront();
         if (Program.SmokeTest) return; // raster-only test, no live compositor needed
+        gpu=VisualLayer.Open(this,0,incoming,outgoing);
+        if(gpu!=IntPtr.Zero)
+        {
+            layer.Hide();
+            completion=new System.Windows.Forms.Timer{Interval=MotionMath.PageMs};
+            completion.Tick+=(_,_)=>Complete();
+            completion.Start();
+            MotionHandoff.PaintNow(this);
+            return;
+        }
         // First frame is actually presented before the caller hides old HWNDs.
         if (Theme.BlurOn && !PresentCurrentFrame())
             throw new InvalidOperationException("Motion compositor unavailable.");
@@ -327,6 +339,8 @@ internal sealed class PageTransition : Control
     public void Stop()
     {
         Anim.Cancel((this, "page"));
+        completion?.Dispose();completion=null;
+        VisualLayer.Close(ref gpu);
         layer.Hide();
         finishPending = handingOff = false; lastFrame = null;
         if (!IsDisposed && Visible) Visible = false;
@@ -377,6 +391,7 @@ internal sealed class PageTransition : Control
 
     protected override void OnPaint(PaintEventArgs e)
     {
+        if(gpu!=IntPtr.Zero){Theme.FillBg(e.Graphics,ClientRectangle,Theme.Bg);return;}
         if (!Theme.BlurOn) { PaintFrame(e.Graphics); return; }
         Theme.FillBg(e.Graphics, ClientRectangle, Theme.Bg);
         // Timer owns presentation, WM_PAINT only clears the native background.

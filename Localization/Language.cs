@@ -31,6 +31,7 @@ internal static class L
         LoadTable("update.txt", 1);
         LoadTable("extra.txt", 1);
         LoadTable("content.txt", 1);
+        LoadTable("v4.txt", 1);
     }
 
     static void LoadTable(string name, int offset)

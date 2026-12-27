@@ -1,25 +1,13 @@
-# ScreenRec 3.1 — Your language
+## ScreenRec 4.0.0 Re · FluxCM
 
-- 46 built-in interface languages, available offline in the Windows app and installer.
-- Choose the display language before every fresh installation or update. The installer preselects the existing preference and saves the new choice after successful installation.
-- Change your language in **Settings → Language** and restart ScreenRec to apply it. Recording preferences and videos remain intact.
-- Opening and full-page navigation use a 200-millisecond timing; the separate large-tile ripple is restored to 1.5 seconds. A click during a page animation finishes the visual tail and is routed to the live control.
-- Software update has an animated orbit around the status icon which settles into a clean, complete status ring.
-- Settings tabs now size to localized text with consistent spacing, and About uses a crisp original app logo without a colored panel.
-- Redesigned featured-update artwork with a cached soft blur and gradient blend into the text area. The static release manifest, SHA-256 verification, thumbnail.tbn and page.xml support are preserved.
-- Windows 10 Acrylic and Windows 11 native Mica remain unchanged. Capture engine, resolution, FPS, audio, hotkey and existing settings stay the same.
+- Home has smaller recording tiles, a single wordmark, quick actions and a matching language picker.
+- Windows 10 Acrylic and native Mica on supported Windows 11 builds. Navigation uses DirectComposition where available. CPU-only rendering turns off visual effects.
+- Choose a display, capture method and quality preset. Pause, resume or save a PNG using configurable shortcuts. Optional countdown, click highlights and floating controls.
+- Choose input and output devices independently. Adjust microphone and system levels, record mic only, enable a noise gate or use the first mic channel as mono.
+- Search, preview, rename and manage recordings. Optional fragmented MP4 supports recovery of complete fragments after an interruption.
+- Updated recording pipeline with reusable video samples, event-driven audio capture and a bounded audio buffer. New disk-space warnings and live recording statistics.
+- Manual checks request fresh release information. Featured updates use a new blended banner. Background notifications can be disabled under Advanced.
 
-Localization covers normal app and installer controls; detailed technical errors, the original English legal terms, Windows-owned dialogs and release content from GitHub may remain in their source language.
+Default shortcuts are F9 to start or stop, F10 to pause or resume and F8 to capture a screenshot. The existing language selection remains available. New controls currently include English and Vietnamese text.
 
-## Tiếng Việt
-
-- 46 ngôn ngữ tích hợp, không cần tải gói dịch qua mạng.
-- Chọn ngôn ngữ trước khi cài mới hoặc cập nhật; giữ lại video và thiết lập cũ.
-- Đổi ngôn ngữ trong **Cài đặt → Ngôn ngữ**, sau đó khởi động lại ứng dụng.
-- Animation mở app và chuyển trang rút xuống 0,2 giây; ripple ở các ô lớn trở về 1,5 giây như trước.
-- Biểu tượng cập nhật có vòng tròn xoay, khép thành vòng kín đều màu khi hoàn tất.
-- Các tab Cài đặt tự đo độ rộng chữ, khoảng cách đều; mục Giới thiệu dùng icon gốc rõ nét và bỏ nền màu phía sau.
-- Banner cập nhật mới với chuyển tiếp gradient blur, vẫn hỗ trợ thumbnail.tbn, page.xml và update.json.
-- Giữ nguyên Acrylic trên Windows 10, Mica native trên Windows 11 và toàn bộ chức năng quay.
-
-Một số thông báo kỹ thuật, điều khoản gốc, hộp thoại do Windows quản lý và nội dung phát hành GitHub có thể còn tiếng Anh.
+Windows x64. Hardware and codec availability depend on your system. Make a short test recording before an important session.

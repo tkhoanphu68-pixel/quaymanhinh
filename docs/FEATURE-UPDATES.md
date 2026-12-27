@@ -1,58 +1,31 @@
-# Featured releases — ScreenRec 3.x series
+# Phát hành banner ScreenRec
 
-The build publishes `ScreenRec-Setup.exe` and a generated `update.json` manifest for every release. Older releases without `update.json` remain supported. ScreenRec checks the latest stable release of `tkhoanphu68-pixel/quaymanhinh`. The featured card is **hidden** for the currently installed version, normal patches, missing files, invalid XML or an invalid thumbnail. If the pair is absent, only small metadata or asset-existence headers are fetched; no thumbnail or XML body is downloaded.
+Workflow lấy tệp từ thư mục `release-assets` và tạo `update.json` có URL cố định theo tag, kích thước và SHA-256. Thư mục `docs` chỉ chứa ví dụ. App dùng đường dẫn tải Release công khai của kho tkhoanphu68-pixel/quaymanhinh. Nếu chuyển kho, cập nhật đồng thời UpdateService.cs và native/agent.cpp.
 
-## Promote a future release
+| Tệp bổ sung | Kết quả |
+|---|---|
+| Không có ảnh và trang | Cập nhật thông thường |
+| thumbnail.tbn + page.xml | Banner tương thích trình đọc 3.1.x |
+| thumbnail.tbn + page.html | Banner HTML trên 4.0 trở lên |
+| Cả hai trang | Workflow dừng. Nếu bị thêm thủ công sau phát hành, 4.0 ẩn banner và chặn tự động cài |
+| Thiếu ảnh hoặc trang | Workflow báo lỗi. Client vẫn có thể hiển thị trạng thái cập nhật thông thường |
 
-In the GitHub release's **Assets** (not the source archive), attach both:
+**Bản đầu 4.0.0** dùng XML để 3.1.2 có thể hiển thị. Trang giới hạn ở version 4.0.0. Các lần tự tăng patch tiếp theo bỏ banner này. Đổi nội dung ghi chú phát hành trước khi phát hành bản tiếp theo. `docs/thumbnail.svg` là bản vẽ gốc, tệp công bố là PNG tên `thumbnail.tbn`.
 
-| File | Contents |
-| --- | --- |
-| `thumbnail.tbn` | An ordinary PNG or JPEG image renamed to this exact filename. Recommended 1000×600. Maximum 2048×2048, 4 MiB. |
-| `page.xml` | UTF-8 XML, schema version 1, maximum 32 KiB. |
-| `ScreenRec-Setup.exe` | The existing, normal ScreenRec installer; the card can never supply a different executable. |
+## Quy cách
 
-You can attach the first two assets manually to the release. Alternatively, put both files in `release-assets/` at the repository root **before building the promoted release**. GitHub Actions includes the pair if both exist and the optional version in the XML matches the generated release version. A mismatch or incomplete pair is skipped. Remove the pair for later routine releases (or keep the exact target version in the XML so it is skipped).
+Ảnh PNG hoặc JPEG đổi tên thành thumbnail.tbn, tối đa 4 MiB và 2048 × 2048. Vùng ảnh hiển thị 350 × 184, phần trái mờ dần. Mỗi trang tối đa 32 KiB. Banner có chữ X riêng. Khi có tăng tốc và chuyển động, thời lượng mở/thu là 400 ms, blur 32 về 0 khi mở và tăng ngược lại khi đóng. Cùng phiên bản và cùng nội dung không phát lại. Lựa chọn đóng lưu ở banner.txt.
 
-Copy `docs/page.example.xml` and change the version and text:
+XML theo [page.example.xml](page.example.xml). Hỗ trợ tiêu đề tối đa 64 ký tự, mô tả 180, nút chính install, nút phụ details hoặc dismiss. Có thể thêm thuộc tính version vào featureUpdate. Giữ tiêu đề một dòng và mô tả khoảng hai dòng cho bố cục chuẩn.
 
-```xml
-<?xml version="1.0" encoding="utf-8"?>
-<featureUpdate schemaVersion="1" version="4.0.0">
-  <title>ScreenRec 4.0 is ready</title>
-  <description>Discover the new recording features and performance improvements.</description>
-  <primary label="Download and install" action="install" />
-  <secondary label="Release notes" action="details" />
-</featureUpdate>
-```
+Để dùng HTML, chuyển page.xml ra khỏi release-assets, sao chép [page.example.html](page.example.html) thành release-assets/page.html, chỉnh nội dung và giữ thumbnail.tbn. Đưa hai tệp vào cùng một build để manifest có đúng SHA-256. HTML không có digest trong manifest sẽ bị bỏ qua. Nếu chỉ thay file sau phát hành, digest cũ không còn hợp lệ. Không đưa nội dung bên thứ ba chưa kiểm tra vào Release.
 
-- `version`: optional; if supplied it must exactly match the release tag's numeric version (e.g. `4.0.0`). Use it for one specific release.
-- `title`: required, max 64 characters.
-- `description`: required, max 180 characters. Keep text short for the compact UI.
-- `primary`: optional; action must be `install` (downloads the installer belonging to this release), label max 28 characters.
-- `secondary`: optional; action `details` opens that release on GitHub; or use `action="dismiss" label="Not now"` to collapse the feature card for this version until the app is restarted. The standard install button remains available. Label max 23 characters.
-- No external URL, custom executable, HTML, JavaScript, arbitrary command, nested markup or XML DTD is supported. Unknown fields are rejected.
+## Giới hạn HTML
 
-The card uses a navy surface, a larger cropped right-side thumbnail and the app’s existing accent on its action button. Update status and actions sit below it. The XML does not modify arbitrary UI or executable behavior. The helper service runs asynchronously only when a newer release has both asset names; it is not an installed Windows service. It caches the current successfully fetched pair in memory. If a file is invalid or unavailable the normal update interface remains available; releases advertising both assets are opt-in even when automatic routine updates are on.
+Tiến trình phụ chạy khi tải gói mới và thoát sau khi trả về ảnh PNG vùng nội dung 480 × 88. litehtml sắp chữ và bố cục. Lớp vẽ hỗ trợ màu nền, màu chữ, kích thước, độ đậm, khoảng cách và xuống dòng. Dùng Segoe UI. Không tải tài nguyên mạng, không có DOM trình duyệt, phông ngoài, video hay liên kết tự do. Thiết kế ảnh ở thumbnail.tbn.
 
-The app normally checks on launch, on the Check for updates button and every 30 minutes while running. A newly attached pair is detected on the next successful network check, including after publication. Results are cached for 45 seconds; repeated clicks within that window reuse the last successful check. GitHub throttling respects retry headers instead of repeatedly requesting the same URL. Installation still waits until recording and finalization are idle. The optional assets are size-limited; when the generated release manifest includes SHA-256 digests, downloaded assets are checked against them. Older assets and manually attached files may not have checksums.
+JavaScript nội tuyến chạy một lần với QuickJS. Đọc `ScreenRec.version`, `ScreenRec.language` hoặc `ScreenRec.accent`. Gọi `ScreenRec.render(html)` để thay toàn bộ HTML, kèm CSS cần dùng. Nếu bỏ script, nội dung HTML tĩnh vẫn được đọc. Ngân sách JS 4 MiB và khoảng 50 ms. Tiến trình có giới hạn chờ 5 giây. Đây là giới hạn vận hành và tách tiến trình, chưa có AppContainer. Chỉ phát hành mã đáng tin cậy.
 
-## How the update check works
+Hai thẻ screenrec-button đặt ngoài script dùng cách viết như mẫu. Thuộc tính action chỉ được nhận install, details hoặc dismiss. Nút thật do ứng dụng tạo, giữ nguyên hành vi tải bộ cài và mở trang GitHub của phiên bản. Không có API từ JS để chạy chương trình hoặc truy cập file.
 
-The workflow creates `update.json` after packaging/signing, using the exact release tag, asset names, sizes, and SHA-256 digests. The client first requests:
-
-`https://github.com/tkhoanphu68-pixel/quaymanhinh/releases/latest/download/update.json`
-
-If the manifest is absent, it follows GitHub's public `/releases/latest` redirect to the release tag and checks the exact asset names. This also lets manually attached feature assets be discovered. No `api.github.com` calls, tokens, or API quota usage are needed on the client. GitHub may still temporarily restrict ordinary downloads; the client reports the reason and waits before retrying.
-
-## Verify
-
-1. Release without the pair: no feature card.
-2. Newer release with a valid pair: card appears; buttons act on that same release.
-3. Wrong/missing XML or corrupt image: standard update controls remain.
-4. Dismiss (if configured): card collapses; install button remains.
-5. Current or older release: no promotion.
-6. Open **Settings > About**: actual assembly version, developer, platform, description and project link.
-
-## ScreenRec 3.1
-The card uses a cached feathered gradient-blur transition between the image and text. The optional RELEASE-NOTES.md file is used as GitHub release notes, not as an additional required downloadable asset. Existing page.xml schema stays compatible with 3.0; the 3.1 client translates known 3.1 banner strings from its local dictionary. Future publisher-provided strings fall back to their original text.
+**Lưu ý khi nâng cấp từ 3.1.x** — Client cũ chỉ biết XML. Bản chỉ có HTML có thể được client cũ coi như cập nhật thông thường. Ưu tiên XML nếu còn nhiều người dùng 3.1.x.

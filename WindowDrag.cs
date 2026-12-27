@@ -56,6 +56,7 @@ sealed class WindowDrag : IMessageFilter
         window.Disposed += (s, e) => frame.Dispose();
     }
 
+    public event Action<bool> DragChanged;
     public void Begin(Point clientPoint, bool acrylic)
     {
         if (active || !window.Visible || window.WindowState != FormWindowState.Normal) return;
@@ -72,7 +73,7 @@ sealed class WindowDrag : IMessageFilter
             return;
         }
 
-        active = true;
+        active = true; DragChanged?.Invoke(true);
         pending = false;
         nextMove = 0;
         Reveal.Pause();
@@ -105,7 +106,7 @@ sealed class WindowDrag : IMessageFilter
             else if (cancel) window.Location = origin;
         }
         if (grip.IsHandleCreated && grip.Capture) grip.Capture = false;
-        Reveal.Resume();
+        Reveal.Resume(); DragChanged?.Invoke(false);
     }
 
     public bool PreFilterMessage(ref Message m)

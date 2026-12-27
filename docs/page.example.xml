@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<featureUpdate schemaVersion="1" version="4.0.0">
-  <title>ScreenRec 4.0 is ready</title>
-  <description>Discover the new recording features, interface improvements and performance updates.</description>
+<featureUpdate schemaVersion="1">
+  <title>Discover ScreenRec 4.0</title>
+  <description>Pause a recording, adjust your mic and system audio separately, and capture screenshots with custom shortcuts.</description>
   <primary label="Download and install" action="install" />
   <secondary label="Release notes" action="details" />
 </featureUpdate>

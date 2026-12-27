@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
+    <DefaultItemExcludes>$(DefaultItemExcludes);app/**;setup/**;tests/**;native/**</DefaultItemExcludes>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
@@ -14,7 +15,7 @@
     <TieredPGO>false</TieredPGO>
     <TieredCompilation>true</TieredCompilation>
     <AssemblyName>ScreenRec</AssemblyName>
-    <Version>3.1.0</Version>
+    <Version>4.0.0</Version>
     <Company>FluxCM</Company><Authors>Nguyen Khoi Nguyen</Authors><Product>ScreenRec</Product>
     <Copyright>Copyright © 2026 Nguyen Khoi Nguyen (FluxCM)</Copyright>
     <ApplicationIcon>ScreenRec.ico</ApplicationIcon>
@@ -33,7 +34,12 @@
     <EmbeddedResource Include="Assets/AppLogo.png" LogicalName="ScreenRec.AppLogo.png" />
     <EmbeddedResource Include="Assets/UpdateIconWhite.png" LogicalName="ScreenRec.UpdateIconWhite.png" />
     <EmbeddedResource Include="Assets/UpdateIconBlack.png" LogicalName="ScreenRec.UpdateIconBlack.png" />
-    <PackageReference Include="ScreenRecorderLib" Version="6.6.0" />
+    <!-- NuGet is only for standalone WinForms builds. Releases require the custom native build. -->
+    <PackageReference Condition="'$(RecorderPath)' == ''" Include="ScreenRecorderLib" Version="6.6.0" />
+    <Reference Condition="'$(RecorderPath)' != ''" Include="ScreenRecorderLib">
+      <HintPath>$(RecorderPath)</HintPath>
+      <Private>true</Private>
+    </Reference>
   </ItemGroup>
 
 </Project>

@@ -1,0 +1,31 @@
+<svg viewBox="0 0 1050 552" width="1050" height="552" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="1" x2="1" y2="0">
+      <stop stop-color="#102d36"/><stop offset=".55" stop-color="#18505a"/><stop offset="1" stop-color="#34786e"/>
+    </linearGradient>
+    <radialGradient id="haze">
+      <stop stop-color="#78e6d2" stop-opacity=".62"/><stop offset="1" stop-color="#6ce7dd" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="panel" x1="0" y1="0" x2=".42" y2="1">
+      <stop stop-color="#d6fff0" stop-opacity=".82"/><stop offset=".1" stop-color="#a1f8d3" stop-opacity=".53"/>
+      <stop offset=".43" stop-color="#73cfc6" stop-opacity=".39"/><stop offset="1" stop-color="#002c3b" stop-opacity=".21"/>
+    </linearGradient>
+    <linearGradient id="lip" x1="0" y1="0" x2="1" y2="0">
+      <stop stop-color="#cffff1" stop-opacity=".16"/><stop offset=".38" stop-color="#dbfff2" stop-opacity=".86"/>
+      <stop offset="1" stop-color="#84e7dc" stop-opacity=".33"/>
+    </linearGradient>
+    <linearGradient id="tip" x1=".29" y1="0" x2=".7" y2="1">
+      <stop stop-color="#e1fff1"/><stop offset=".23" stop-color="#88eed2" stop-opacity=".6"/><stop offset=".61" stop-color="#57cec3" stop-opacity=".2"/><stop offset="1" stop-color="#246474" stop-opacity=".4"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#sky)" d="M0 0H1050V552H0Z"/>
+  <ellipse cx="520" cy="310" rx="580" ry="445" fill="url(#haze)"/>
+  <g transform="rotate(-32 585 307)" stroke="url(#lip)" stroke-width="2">
+    <rect x="490" y="3" width="564" height="820" rx="68" fill="url(#panel)" opacity=".34"/>
+    <rect x="367" y="53" width="478" height="805" rx="64" fill="url(#panel)" opacity=".73"/>
+    <rect x="266" y="130" width="425" height="774" rx="55" fill="url(#panel)"/>
+    <rect x="164" y="205" width="406" height="741" rx="48" fill="url(#panel)"/>
+    <rect x="65" y="281" width="376" height="654" rx="44" fill="url(#tip)"/>
+    <rect x="-34" y="357" width="346" height="640" rx="40" fill="url(#tip)"/>
+  </g>
+</svg>

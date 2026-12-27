@@ -9,6 +9,16 @@ static class Program
     internal static bool WindowShown;
     internal static bool SuppressAutoUpdate;
     static bool failed;
+    const string UpdateSignal=@"Local\FluxCM.ScreenRec.ShowUpdates";
+    static bool NotifyRunningInstance()
+    {
+        try
+        {
+            if(!EventWaitHandle.TryOpenExisting(UpdateSignal,out var signal))return false;
+            using(signal)return signal.Set();
+        }
+        catch{return false;}
+    }
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     static extern int MessageBoxW(IntPtr owner, string text, string title, uint flags);
@@ -16,6 +26,8 @@ static class Program
     [STAThread]
     static int Main(string[] args)
     {
+        if(args.Length==1 && args[0]=="--banner-worker")return HtmlFeature.Worker();
+        if(args.Contains("--updates") && NotifyRunningInstance())return 0;
         SmokeTest = args.Contains("--smoke-test");
         SuppressAutoUpdate = args.Contains("--skip-auto-update");
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
@@ -47,7 +59,19 @@ static class Program
         ApplicationConfiguration.Initialize();
         L.Use(SmokeTest ? "en" : L.SavedOrSystem());
         using var form = new MainForm();
-        Application.Run(form);
+        EventWaitHandle signal=null;
+        RegisteredWaitHandle listener=null;
+        if(!SmokeTest)
+        {
+            try{
+                signal=new EventWaitHandle(false,EventResetMode.AutoReset,UpdateSignal,out bool owner);
+                if(owner)form.Shown+=(_,_)=>listener=ThreadPool.RegisterWaitForSingleObject(signal,(_,_)=>{
+                    try{form.BeginInvoke(new Action(form.OpenUpdateTab));}catch(InvalidOperationException){}
+                },null,Timeout.Infinite,false);
+            }catch{signal?.Dispose();signal=null;}
+        }
+        try{Application.Run(form);}
+        finally{listener?.Unregister(null);signal?.Dispose();}
     }
 
     internal static void Report(string stage, Exception ex)
@@ -128,7 +152,7 @@ static class Theme
             }
             var old = g.CompositingMode;
             g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
-            using var clear = new SolidBrush(Color.FromArgb(0, 0, 0, 0));
+            using var clear = new SolidBrush(MicaActive && BgFollow ? Color.FromArgb(Opacity, Shade(Accent,.46)) : Color.FromArgb(0,0,0,0));
             g.FillRectangle(clear, r);
             g.CompositingMode = old;
         }
@@ -195,6 +219,7 @@ static class Anim
     public static void Run(object key, int durationMs, Action<double> step, int delayMs = 0, bool linear = false)
     {
         jobs.RemoveAll(j => j.Key.Equals(key));
+        if (!Hardware.Motion) { step(1); return; }
         step(0);
         jobs.Add(new Job { Key = key, Duration = durationMs, Delay = delayMs, Step = step, Linear = linear });
         if (timer == null)
@@ -298,6 +323,7 @@ sealed class Tile : Control
 
     void BeginPress(Point p)
     {
+        if (!Hardware.Motion) return;
         SetPulseFrame(-1);
         pressPoint = p;
         pressStarted = Environment.TickCount64;
@@ -542,6 +568,7 @@ sealed class RevealButton : Control
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                  ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         TabStop = false;
+        SetStyle(ControlStyles.StandardDoubleClick,false);
         Reveal.Register(this, Radius);
     }
 
@@ -605,11 +632,11 @@ sealed class RegionForm : Form
     Rectangle rect;
     bool drag;
 
-    public RegionForm()
+    public RegionForm(Rectangle bounds)
     {
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
-        Bounds = Screen.PrimaryScreen.Bounds;
+        Bounds = bounds;
         TopMost = true;
         ShowInTaskbar = false;
         BackColor = Color.Black;
@@ -853,16 +880,34 @@ sealed class OpacitySlider : Control
 {
     int value = 70;
     public event Action Changed;
-    public int Value { get => value; set { this.value = Math.Clamp(value, 10, 95); Invalidate(); } }
+    public int Value { get => value; set { int next=Math.Clamp(value,0,100); if(next==this.value)return; this.value=next; Invalidate(); } }
     public OpacitySlider() { DoubleBuffered = true; Cursor = Cursors.Hand; }
-    void Pick(int x) { Value = 10 + (x - 4) * 85 / Math.Max(1, Width - 58); Changed?.Invoke(); }
-    protected override void OnMouseDown(MouseEventArgs e) { Pick(e.X); base.OnMouseDown(e); }
-    protected override void OnMouseMove(MouseEventArgs e) { if (e.Button == MouseButtons.Left) Pick(e.X); base.OnMouseMove(e); }
+    void Pick(int x)
+    {
+        int before=value;
+        Value=(int)Math.Round((x-4)*100.0/Math.Max(1,Width-58));
+        if(before!=value) Changed?.Invoke();
+    }
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if(e.Button==MouseButtons.Left){Capture=true;Pick(e.X);}
+    }
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        if(Capture && (e.Button&MouseButtons.Left)!=0) Pick(e.X);
+        base.OnMouseMove(e);
+    }
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        if(e.Button==MouseButtons.Left && Capture) { Capture=false; Pick(e.X); }
+        base.OnMouseUp(e);
+    }
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
         Theme.FillBg(g, ClientRectangle, Theme.Bg);
-        int w = Width - 58, x = 4 + (value - 10) * w / 85;
+        int w = Width - 58, x = 4 + value * w / 100;
         g.FillRectangle(Brushes.Gray, 4, 13, w, 2);
         using var a = new SolidBrush(Theme.Accent);
         g.FillRectangle(a, 4, 13, x - 4, 2);
@@ -1280,7 +1325,7 @@ sealed class FieldBox : Control
 }
 
 // ================================ Main form ================================
-sealed class MainForm : Form
+sealed partial class MainForm : Form
 {
     [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr hWnd, int id, uint mods, uint vk);
     [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr hWnd, int id);
@@ -1408,7 +1453,7 @@ sealed class MainForm : Form
 
         cbSource.Items.AddRange(new object[] { L.T("Full screen"), L.T("Region (drag to select)"), L.T("Window") });
         cbSource.SelectedIndex = 0;
-        cbAudio.Items.AddRange(new object[] { L.T("System audio only"), L.T("System audio + Microphone"), L.T("No audio") });
+        cbAudio.Items.AddRange(new object[] { L.T("System audio only"), L.T("System audio + Microphone"), L.T("No audio"), L.T("Microphone only") });
         cbAudio.SelectedIndex = 0;
         cbRes.Items.AddRange(new object[] { L.T("Native"), "1080p", "720p", "480p" });
         cbRes.SelectedIndex = 0;
@@ -1434,7 +1479,7 @@ sealed class MainForm : Form
         tRec.Click += (_, _) => Toggle();
         tSource.Click += (_, _) => ShowPage(pageSource);
         tSettings.Click += (_, _) => ShowPage(pageSettings);
-        tVideos.Click += (_, _) => { Directory.CreateDirectory(outDir); Process.Start("explorer.exe", outDir); };
+        tVideos.Click += (_, _) => OpenRecordings();
         btnBrowse.Click += (_, _) => BrowseFolder();
         btnRegion.Click += (_, _) => PickRegion();
         btnRefresh.Click += (_, _) => RefreshWindows();
@@ -1444,7 +1489,7 @@ sealed class MainForm : Form
         btnCustom.Click += (_, _) => PickCustomColor();
         tglBlur.CheckedChanged += (_, _) =>
         {
-            Theme.BlurOn = tglBlur.Checked;
+            Theme.BlurOn = Hardware.Accelerated && tglBlur.Checked;
             ApplyTheme(); // update every panel on both OS versions, not only DWM
         };
         btnMin.Click += (_, _) => WindowState = FormWindowState.Minimized;
@@ -1457,7 +1502,7 @@ sealed class MainForm : Form
         VisibleChanged += (_, _) =>
         {
             if (!Visible) CancelVisualMotion();
-            else TryOpeningMotion();
+            else { TryOpeningMotion(); if(settingsReady) ChangeTint(); }
             SyncRecordingClock();
         };
         Resize += (_, _) => { if (WindowState == FormWindowState.Minimized) CancelVisualMotion(); SyncRecordingClock(); };
@@ -1467,14 +1512,21 @@ sealed class MainForm : Form
         var menu = new ContextMenuStrip();
         menu.Items.Add(L.T("Show window"), null, (_, _) => RestoreFromTray());
         menu.Items.Add(L.T("Stop recording"), null, (_, _) => { if (recording) Toggle(); });
+        menu.Items.Add(L.T("Pause / Resume"),null,(_,_)=>PauseResume());
+        menu.Items.Add(L.T("Screenshot"),null,(_,_)=>_ = Screenshot(false));
+        menu.Items.Add(L.T("Statistics"),null,(_,_)=>ShowStats());
         menu.Items.Add(L.T("Exit"), null, (_, _) => Close());
         tray.ContextMenuStrip = menu;
 
         // On supported Windows 11 builds use Mica by default on fresh installs.
         // Loading a saved "blur=0" still takes precedence.
-        if (NativeBackdrop.SupportsMica) tglBlur.Checked = true;
+        if (NativeBackdrop.SupportsMica && Hardware.Accelerated) tglBlur.Checked = true;
         if (!Program.SmokeTest) LoadSettings();
+        savedBlur=tglBlur.Checked;
+        if (!Hardware.Accelerated) { tglBlur.Checked=false; tglBlur.Enabled=false; }
+        InitializeTint();
         settingsReady = true;
+        InitializeFeatures();
         ApplyTheme();
         txtFolder.Text = outDir;
         UpdateFreeSpace();
@@ -1494,6 +1546,7 @@ sealed class MainForm : Form
         try { if (Icon != null) logo = Icon.ToBitmap(); } catch { }
         titleBar.Paint += (_, e) =>
         {
+            if(currentPage==home)return;
             const TextFormatFlags F = TextFormatFlags.NoPadding | TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine;
             if (logo != null)
             {
@@ -1504,6 +1557,7 @@ sealed class MainForm : Form
             TextRenderer.DrawText(e.Graphics, "ScreenRec", titleFont, new Rectangle(38, 0, 300, TITLE_H), Color.White, F);
         };
         var drag = new WindowDrag(this, titleBar);
+        drag.DragChanged += DragState;
         titleBar.MouseDown += (_, e) =>
         {
             if (e.Button == MouseButtons.Left)
@@ -1529,21 +1583,13 @@ sealed class MainForm : Form
     void BuildHome()
     {
         PlacePage(home);
-        home.Controls.Add(new Label
-        {
-            Text = "ScreenRec",
-            Font = new Font("Segoe UI Light", 24f),
-            ForeColor = Color.White,
-            BackColor = Color.Transparent,
-            AutoSize = true,
-            Location = new Point(22, 14)
-        });
-
-        tRec.SetBounds(24, 80, 345, 140);
-        tSource.SetBounds(389, 80, 345, 140);
-        tVideos.SetBounds(24, 240, 345, 140);
-        tSettings.SetBounds(389, 240, 345, 140);
-        lblStatus.SetBounds(30, 400, 700, 24);
+        home.Controls.Add(new BrandMark { Bounds=new Rectangle(24,0,405,60) });
+        tRec.SetBounds(24, 74, 345, 103);
+        tSource.SetBounds(389, 74, 345, 103);
+        tVideos.SetBounds(24, 195, 345, 103);
+        tSettings.SetBounds(389, 195, 345, 103);
+        lblStatus.SetBounds(27, 396, 705, 30);
+        BuildQuickActions();
 
         home.Controls.AddRange(new Control[] { tRec, tSource, tVideos, tSettings, lblStatus });
         Controls.Add(home);
@@ -1670,13 +1716,15 @@ sealed class MainForm : Form
         sldOpacity.SetBounds(210, 280, 260, 28);
         panelPers.Controls.AddRange(new Control[] { tglBg, sldOpacity });
         tglBg.CheckedChanged += (_, _) => { Theme.BgFollow = tglBg.Checked; ApplyTheme(); };
-        sldOpacity.Changed += () => { Theme.Opacity = sldOpacity.Value; ApplyTheme(); };
+        sldOpacity.Changed += ChangeTint;
 
         // ---- Software update / About ----
         panelUpd.SetBounds(0, 112, W - 2, 336);
         panelAbout.SetBounds(0, 112, W - 2, 336);
         panelUpd.BackColor = panelAbout.BackColor = Theme.Bg;
-        featureCard.SetBounds(40, 4, 678, 184);
+        featureCard.SetBounds(0, 0, 758, 184);
+        featureCard.Progress=LayoutProgress;
+        featureCard.Appeared=()=>RememberBanner(false);
         featureCard.Visible = false;
         statusUpdate.SetBounds(40, 12, 678, 78);
         btnCheck.SetBounds(40, 100, 180, 32);
@@ -1708,7 +1756,7 @@ sealed class MainForm : Form
         btnLanguage.Click += (_, _) => ChooseLanguage();
         btnLanguageRestart.Click += (_, _) =>
         {
-            if (recording || busySaving || updating) return;
+            if (recording || busySaving || updating || countdown!=null) return;
             SaveSettings();
             Application.Restart();
         };
@@ -1718,7 +1766,7 @@ sealed class MainForm : Form
         tabUpd.Click += (_, _) => ShowSettingsTab(2);
         tabAbout.Click += (_, _) => ShowSettingsTab(3);
         tabLanguage.Click += (_, _) => ShowSettingsTab(4);
-        btnCheck.Click += async (_, _) => await CheckUpdate();
+        btnCheck.Click += async (_, _) => await CheckUpdate(true);
         btnUpdate.Click += async (_, _) => await InstallUpdate();
         btnReleaseHistory.Click += (_, _) => OpenProjectUrl(Updater.ReleasesUrl);
         btnProject.Click += (_, _) => OpenProjectUrl(Updater.RepositoryUrl);
@@ -1729,7 +1777,7 @@ sealed class MainForm : Form
             if (action == FeatureAction.Details) OpenProjectUrl(pending.ReleaseUrl.AbsoluteUri);
             else
             {
-                dismissedFeatureVersion = pending.Version;
+                RememberBanner(true);
                 LayoutUpdatePanel(false);
                 RefreshUpdateControls();
             }
@@ -1795,14 +1843,14 @@ sealed class MainForm : Form
     readonly FeatureUpdateService featureUpdates = new();
     UpdateInfo pending;
     string downloaded;
-    Version dismissedFeatureVersion;
+
     DateTime? lastUpdateCheck;
     bool checking, updating, featureShown, settingsReady;
     UpdateState updateState;
 
     void ChooseLanguage()
     {
-        if (recording || busySaving || updating) return;
+        if (recording || busySaving || updating || countdown!=null) return;
         using var picker = new LanguagePicker(L.SavedOrSystem(), false);
         if (picker.ShowDialog(this) != DialogResult.OK) return;
         if (!L.Save(picker.SelectedCode))
@@ -1823,40 +1871,56 @@ sealed class MainForm : Form
         catch { MessageBox.Show(this, "Could not open the project website.", "ScreenRec", MessageBoxButtons.OK, MessageBoxIcon.Information); }
     }
 
+    static string BannerState=>Path.Combine(Path.GetDirectoryName(L.FilePath),"banner.txt");
+    string LastBanner()
+    {
+        try{return File.ReadAllText(BannerState);}catch{return "";}
+    }
+    void RememberBanner(bool dismiss)
+    {
+        var id=featureCard.Content?.Fingerprint;
+        if(id==null||Program.SmokeTest)return;
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(BannerState));
+            File.WriteAllText(BannerState,(dismiss?"closed ":"seen ")+id);
+        }catch{}
+    }
     void LayoutUpdatePanel(bool feature)
     {
-        featureShown = feature && featureCard.Content != null;
-        featureCard.Visible = featureShown;
-        if (featureShown)
+        var id=featureCard.Content?.Fingerprint;
+        string last=id==null?"":LastBanner();
+        featureShown=feature && featureCard.Content!=null && last!="closed "+id;
+        featureCard.Present(featureShown,!featureShown||last!="seen "+id);
+        RefreshUpdateControls();
+    }
+    void LayoutProgress(double value)
+    {
+        featureCard.Height=Math.Max(1,(int)Math.Round(value*184));
+        int V(int start,int end)=>(int)Math.Round(start+(end-start)*value);
+        panelUpd.SuspendLayout();
+        try
         {
-            // The full-width feature card has more breathing room. Status
-            // and compact actions sit side-by-side below, not in four rows.
-            statusUpdate.SetBounds(40, 200, 470, 78);
-            btnCheck.SetBounds(530, 202, 188, 30);
-            btnReleaseHistory.SetBounds(530, 240, 188, 30);
-            lblAutoTitle.SetBounds(40, 293, 193, 25);
-            lblAutoHint.SetBounds(235, 296, 345, 23);
-            tglAuto.SetBounds(590, 289, 116, 32);
+            statusUpdate.SetBounds(40,V(12,200),V(678,470),78);
+            btnCheck.SetBounds(V(40,530),V(100,202),V(180,188),V(32,30));
+            btnUpdate.SetBounds(232,100,180,32);
+            // Stagger the buttons while their horizontal positions converge.
+            btnReleaseHistory.SetBounds(V(pending==null?232:424,530),V(100,240)+(int)(28*Math.Sin(Math.PI*value)),V(146,188),V(32,30));
+            lblAutoTitle.SetBounds(40,V(160,293),V(490,193),25);
+            lblAutoHint.SetBounds(V(40,235),V(185,296),V(520,345),23);
+            tglAuto.SetBounds(590,V(160,289),116,32);
+            btnUpdate.Visible=value==0 && !featureShown && pending!=null;
+            if(value==0||value==1)panelUpd.Invalidate(true);
         }
-        else
-        {
-            statusUpdate.SetBounds(40, 12, 678, 78);
-            btnCheck.SetBounds(40, 100, 180, 32);
-            btnUpdate.SetBounds(232, 100, 180, 32);
-            btnReleaseHistory.SetBounds(pending == null ? 232 : 424, 100, 146, 32);
-            lblAutoTitle.SetBounds(40, 160, 490, 25);
-            lblAutoHint.SetBounds(40, 185, 520, 23);
-            tglAuto.SetBounds(590, 160, 116, 32);
-        }
-        panelUpd.Invalidate(true);
+        finally{panelUpd.ResumeLayout(false);}
     }
 
     void RefreshUpdateControls()
     {
-        bool busy = checking || updating;
+        bool busy = checking || updating || rec!=null || countdown!=null;
         btnCheck.Enabled = !busy;
         btnCheck.Text = checking ? L.T("Checking...") : L.T("Check for updates");
-        btnUpdate.Visible = !featureShown && pending != null;
+        btnUpdate.Visible = !featureShown && !featureCard.Moving && pending != null;
         btnUpdate.Enabled = !busy && pending != null;
         featureCard.SetBusy(busy);
     }
@@ -1867,9 +1931,9 @@ sealed class MainForm : Form
         statusUpdate.Set(state, title, detail, lastUpdateCheck, progress);
     }
 
-    async System.Threading.Tasks.Task CheckUpdate()
+    async System.Threading.Tasks.Task CheckUpdate(bool force=false)
     {
-        if (checking || updating || updateLifetime.IsCancellationRequested) return;
+        if (checking || updating || rec!=null || countdown!=null || updateLifetime.IsCancellationRequested) return;
         var token = updateLifetime.Token;
         bool auto = false;
         checking = true;
@@ -1877,7 +1941,10 @@ sealed class MainForm : Form
         SetUpdateState(UpdateState.Checking, L.T("Checking for updates..."), L.T("Installed version:") + " " + Updater.Current + " Re");
         try
         {
-            var info = await Updater.Check(token);
+            var feedback=force?System.Threading.Tasks.Task.Delay(280,token):System.Threading.Tasks.Task.CompletedTask;
+            await System.Threading.Tasks.Task.Yield();
+            var info = await Updater.Check(token,force);
+            await feedback;
             token.ThrowIfCancellationRequested();
             lastUpdateCheck = Updater.LastSuccessfulCheck ?? DateTime.Now;
             // Reset stale installer/marketing data if the release changed.
@@ -1905,7 +1972,7 @@ sealed class MainForm : Form
                 }
                 else featureUpdates.Clear();
                 bool hasCard = featureCard.SetContent(package);
-                LayoutUpdatePanel(hasCard && dismissedFeatureVersion != info.Version);
+                LayoutUpdatePanel(hasCard);
                 SetUpdateState(UpdateState.Available, L.T("Update available"),
                     $"ScreenRec {info.Version} Re  •  " + L.T("Installed version:") + $" {Updater.Current} Re");
                 if (!recording) lblStatus.Text = $"ScreenRec {info.Version} Re  •  " + L.T("Update available");
@@ -1918,12 +1985,7 @@ sealed class MainForm : Form
         {
             if (!token.IsCancellationRequested)
             {
-                pending = null;
-                if (downloaded != null) { try { File.Delete(downloaded); } catch { } }
-                downloaded = null;
-                featureUpdates.Clear();
-                featureCard.Clear();
-                LayoutUpdatePanel(false);
+                // A transient check failure must not discard an already verified package.
                 string message = ex is UpdateCheckException || ex is InvalidDataException
                     ? ex.Message : L.T("Check your connection or try again later.");
                 SetUpdateState(UpdateState.Failed, L.T("Could not check for updates"), message);
@@ -1934,13 +1996,13 @@ sealed class MainForm : Form
             checking = false;
             if (!token.IsCancellationRequested) RefreshUpdateControls();
         }
-        if (auto && !token.IsCancellationRequested) await InstallUpdate();
+        if (auto && rec==null && countdown==null && !token.IsCancellationRequested) await InstallUpdate();
     }
 
     // Download now; installation still waits for recording and file finalization.
     async System.Threading.Tasks.Task InstallUpdate()
     {
-        if (updating || checking || pending == null || updateLifetime.IsCancellationRequested) return;
+        if (updating || checking || rec!=null || countdown!=null || pending == null || updateLifetime.IsCancellationRequested) return;
         var token = updateLifetime.Token;
         var release = pending;
         updating = true;
@@ -2001,9 +2063,9 @@ sealed class MainForm : Form
 
     void SetAccent(Color c)
     {
-        Theme.Accent = c;
+        desiredAccent = c;
         swatches.Value = c;
-        ApplyTheme();
+        ChangeTint();
     }
 
     void ApplyTheme()
@@ -2026,6 +2088,7 @@ sealed class MainForm : Form
     void ApplyBlur()
     {
         if (!IsHandleCreated) return;
+        if (!Hardware.Accelerated) return;
         if (NativeBackdrop.SupportsMica)
         {
             if (Theme.BlurOn)
@@ -2038,7 +2101,7 @@ sealed class MainForm : Form
                 }
                 if (Theme.MicaActive)
                 {
-                    lblBlurDesc.Text = L.T("Native Mica follows Windows. Accent and opacity apply to menus and when Mica is off.");
+                    lblBlurDesc.Text = L.T("Mica background");
                     return;
                 }
                 lblBlurDesc.Text = L.T("Blur background") + " • Acrylic";
@@ -2098,11 +2161,11 @@ sealed class MainForm : Form
         if (pageMotion.Running) FinishPageMotion();
         if (currentPage == target) return;
         var previous = currentPage;
-        currentPage = target;
+        currentPage = target; titleBar.Invalidate();
         // The first opening is animated separately once the form is visible.
         // Hotkey/recording and reduced-motion paths remain immediate.
         bool animate = previous != null && Visible && WindowState == FormWindowState.Normal &&
-            !recording && rec == null && SystemInformation.IsMenuAnimationEnabled;
+            !recording && rec == null && Hardware.Motion;
         if (!animate)
         {
             RestorePagePosition(target);
@@ -2163,7 +2226,7 @@ sealed class MainForm : Form
             !home.Visible || currentPage != home) return;
         openingMotionAttempted = true; // do not replay on tray restore
         if (WindowState != FormWindowState.Normal || recording || rec != null ||
-            !SystemInformation.IsMenuAnimationEnabled) return;
+            !Hardware.Motion) return;
         try
         {
             BeginOpeningMotion();
@@ -2196,6 +2259,14 @@ sealed class MainForm : Form
         });
     }
 
+    internal void OpenUpdateTab()
+    {
+        if(IsDisposed||Disposing||!Enabled)return;
+        if(rec!=null||countdown!=null){lblStatus.Text=L.T("Update available");return;}
+        if(!Visible||WindowState==FormWindowState.Minimized)RestoreFromTray();
+        Activate();ShowPage(pageSettings);ShowSettingsTab(2);
+        _=CheckUpdate(true);
+    }
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);
@@ -2205,7 +2276,7 @@ sealed class MainForm : Form
             {
                 Refresh();
                 Program.WindowShown = IsHandleCreated && Visible && home.Visible;
-                if (Program.WindowShown)
+                if (Program.WindowShown && Hardware.Motion)
                 {
                     Reveal.VerifyCrossTile(tRec, tSource);
                     Reveal.VerifyExclusiveHover(btnMin, btnClose);
@@ -2228,7 +2299,7 @@ sealed class MainForm : Form
                 VerifyBackdropPanelColors();
                 if (Theme.MicaActive && !NativeBackdrop.IsMicaConfigured(Handle))
                     throw new InvalidOperationException("DWM did not retain the native Mica backdrop.");
-                if (NativeBackdrop.SupportsMica)
+                if (Hardware.Accelerated && NativeBackdrop.SupportsMica)
                 {
                     tglBlur.Checked = false;
                     if (NativeBackdrop.IsMicaConfigured(Handle))
@@ -2244,6 +2315,7 @@ sealed class MainForm : Form
         // Fallback for frameworks that report visibility before children
         // become visible. The one-shot guard prevents a duplicate animation.
         TryOpeningMotion();
+        if(Environment.GetCommandLineArgs().Contains("--updates"))OpenUpdateTab();
         if (cbSource.SelectedIndex == 2) BeginInvoke(new Action(RefreshWindows));
         updTimer.Start();
         _ = CheckUpdate();
@@ -2354,13 +2426,13 @@ sealed class MainForm : Form
         string res = cbRes.SelectedIndex == 0 ? L.T("Native") : (string)cbRes.SelectedItem;
         tRec.Title = L.T("Record screen");
         string rate = chkFixedFps.Checked ? $"{cbFps.SelectedItem} FPS" : L.T("Up to") + $" {cbFps.SelectedItem} FPS";
-        tRec.Subtitle = $"{src}  •  {res}  •  {rate}  •  F9";
+        tRec.Subtitle = $"{src}  •  {res}  •  {rate}  •  {options.RecordKey}";
     }
 
     // ---------------------------- Capture source ----------------------------
     void UpdateSourceUi()
     {
-        int s = cbSource.SelectedIndex;
+        int s = cbSource.SelectedIndex; displays.Enabled = s!=2;
         btnRegion.Visible = s == 1;
         cbWindow.Visible = btnRefresh.Visible = s == 2;
         if (s == 1) UpdateRegionText();
@@ -2376,8 +2448,8 @@ sealed class MainForm : Form
     {
         bool wasVisible = Visible;
         Hide();
-        Thread.Sleep(200); // let the window disappear completely
-        using var f = new RegionForm();
+        DwmFlushSafe();
+        using var f = new RegionForm(SelectedScreen.Bounds);
         if (f.ShowDialog() == DialogResult.OK) region = f.Selected;
         if (wasVisible) { Show(); Activate(); }
         UpdateRegionText();
@@ -2471,6 +2543,7 @@ sealed class MainForm : Form
         catch { }
     }
 
+    bool savedBlur;
     void SaveSettings()
     {
         try
@@ -2481,8 +2554,8 @@ sealed class MainForm : Form
                 $"folder={outDir}", $"audio={cbAudio.SelectedIndex}", $"res={cbRes.SelectedIndex}",
                 $"fps={cbFps.SelectedIndex}", $"fixedfps={(chkFixedFps.Checked ? 1 : 0)}", $"codec={cbCodec.SelectedIndex}",
                 $"cursor={(chkCursor.Checked ? 1 : 0)}", $"tray={(chkTray.Checked ? 1 : 0)}",
-                $"accent={Theme.Accent.ToArgb()}", $"blur={(Theme.BlurOn ? 1 : 0)}",
-                $"auto={(tglAuto.Checked ? 1 : 0)}", $"bgfollow={(Theme.BgFollow ? 1 : 0)}", $"bgop={Theme.Opacity}"
+                $"accent={desiredAccent.ToArgb()}", $"blur={((Hardware.Accelerated?Theme.BlurOn:savedBlur)?1:0)}",
+                $"auto={(tglAuto.Checked ? 1 : 0)}", $"bgfollow={(Theme.BgFollow ? 1 : 0)}", $"bgop={sldOpacity.Value}"
             });
         }
         catch { }
@@ -2494,15 +2567,14 @@ sealed class MainForm : Form
         base.OnHandleCreated(e);
         Theme.MicaActive = false;
         ApplyBlur();
-        if (!Program.SmokeTest && !RegisterHotKey(Handle, HOTKEY_ID, 0, VK_F9))
-            lblStatus.Text = "Could not register F9 (another app is using it)";
+        if(settingsReady && !Program.SmokeTest) RegisterShortcuts();
     }
 
     protected override void WndProc(ref Message m)
     {
-        if (m.Msg == WM_HOTKEY && m.WParam.ToInt32() == HOTKEY_ID) Toggle();
-        else if (m.Msg == WM_ENTERSIZEMOVE) Reveal.Pause();
-        else if (m.Msg == WM_EXITSIZEMOVE) Reveal.Resume();
+        if (m.Msg == WM_HOTKEY) Shortcut(m.WParam.ToInt32());
+        else if (m.Msg == WM_ENTERSIZEMOVE) { DragState(true); Reveal.Pause(); }
+        else if (m.Msg == WM_EXITSIZEMOVE) { DragState(false); Reveal.Resume(); }
         base.WndProc(ref m);
         if (m.Msg == 0x031E /* WM_DWMCOMPOSITIONCHANGED */ && NativeBackdrop.SupportsMica && IsHandleCreated)
         {
@@ -2514,13 +2586,22 @@ sealed class MainForm : Form
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
+        if(busySaving && e.CloseReason==CloseReason.UserClosing)
+        {
+            e.Cancel=true; closeAfterSave=true;
+            if(recording) Stop();
+            return;
+        }
+        countdown?.Cancel();
+        CloseFeatures();
+        tintTimer.Dispose();
         updTimer.Stop();
         updateLifetime.Cancel();
         CancelVisualMotion();
         if (!Program.SmokeTest)
         {
             SaveSettings();
-            UnregisterHotKey(Handle, HOTKEY_ID);
+            UnregisterShortcuts();
         }
         Application.RemoveMessageFilter(revealFilter);
         if (recording) { try { stopCapture?.Invoke(); } catch { } }
@@ -2533,14 +2614,14 @@ sealed class MainForm : Form
     void Toggle()
     {
         if (recording) Stop();
-        else if (rec == null) Start();  // the previous file may still be finalizing
+        else if (rec == null) _=StartCountdown();  // the previous file may still be finalizing
     }
 
     // --------------------------- Recorder options ---------------------------
     // Returns null if something is missing (the reason is put in lblStatus)
     RecorderOptions BuildOptions()
     {
-        var scr = Screen.PrimaryScreen.Bounds;
+        var scr = SelectedScreen.Bounds;
         RecordingSourceBase src;
         int srcW, srcH;
 
@@ -2548,7 +2629,7 @@ sealed class MainForm : Form
         {
             case 1: // Region
                 if (region.IsEmpty) { lblStatus.Text = L.T("No region selected. Open Capture source and pick one."); return null; }
-                var d = DisplayRecordingSource.MainMonitor;
+                var d = new DisplayRecordingSource(SelectedScreen.DeviceName);
                 d.SourceRect = new ScreenRect(region.X, region.Y, region.Width, region.Height);
                 src = d; srcW = region.Width; srcH = region.Height;
                 break;
@@ -2564,7 +2645,7 @@ sealed class MainForm : Form
                 break;
 
             default: // Full screen
-                src = DisplayRecordingSource.MainMonitor;
+                src = new DisplayRecordingSource(SelectedScreen.DeviceName);
                 srcW = scr.Width; srcH = scr.Height;
                 break;
         }
@@ -2572,13 +2653,15 @@ sealed class MainForm : Form
         // Output resolution: keep source aspect ratio, even numbers, downscale only
         int targetH = cbRes.SelectedIndex switch { 1 => 1080, 2 => 720, 3 => 480, _ => 0 };
         ScreenSize size = null;
-        if (targetH > 0 && targetH < srcH)
+        if (targetH > 0 && (targetH < srcH || options.Upscale))
         {
             int w = (int)Math.Round(srcW * (targetH / (double)srcH) / 2.0) * 2;
-            size = new ScreenSize(w, targetH);
+            size = new ScreenSize(Math.Max(2,w), targetH);
         }
 
+        if(size==null && ((srcW|srcH)&1)!=0)size=new ScreenSize(Math.Max(2,srcW&~1),Math.Max(2,srcH&~1));
         src.IsVideoFramePreviewEnabled = false;
+        if(src is DisplayRecordingSource display && options.Wgc)display.RecorderApi=RecorderApi.WindowsGraphicsCapture;
         int fps = int.Parse((string)cbFps.SelectedItem);
         int audioMode = cbAudio.SelectedIndex; // 0 = system, 1 = system + mic, 2 = none
 
@@ -2594,6 +2677,8 @@ sealed class MainForm : Form
                 EncoderProfile = H264Profile.Main
             };
 
+        recordSize=size==null?$"{srcW} × {srcH}":$"{size.Width} × {size.Height}";
+        recordCodec=cbCodec.SelectedIndex==1?"HEVC":"H.264";
         return new RecorderOptions
         {
             SourceOptions = new SourceOptions { RecordingSources = { src } },
@@ -2608,8 +2693,11 @@ sealed class MainForm : Form
             {
                 IsAudioEnabled = audioMode != 2,
                 IsOutputDeviceEnabled = audioMode == 0 || audioMode == 1, // system audio (loopback)
-                IsInputDeviceEnabled = audioMode == 1,                    // default microphone
-                Bitrate = AudioBitrate.bitrate_128kbps,
+                IsInputDeviceEnabled = audioMode is 1 or 3,
+                AudioInputDevice=options.Input, AudioOutputDevice=options.Output,
+                InputVolume=options.MicVolume/100f, OutputVolume=options.SystemVolume/100f,
+                ForceInputDeviceMono=options.Mono,                    // default microphone
+                Bitrate = AudioBitrate.bitrate_192kbps,
                 Channels = AudioChannels.Stereo
             },
             VideoEncoderOptions = new VideoEncoderOptions
@@ -2618,22 +2706,28 @@ sealed class MainForm : Form
                 // Avoid sending duplicate frames for a static desktop unless CFR is requested.
                 IsFixedFramerate = chkFixedFps.Checked,
                 IsThrottlingDisabled = false,
-                IsHardwareEncodingEnabled = true,
+                IsHardwareEncodingEnabled = Hardware.Accelerated && !options.Software,
                 IsLowLatencyEnabled = true,
-                IsMp4FastStartEnabled = true,
+                IsMp4FastStartEnabled = !options.Recovery,
+                IsFragmentedMp4Enabled=options.Recovery,
                 Encoder = encoder,
-                Quality = 70
+                Quality = options.Quality
             },
             MouseOptions = new MouseOptions
             {
                 IsMousePointerEnabled = chkCursor.Checked,
-                IsMouseClicksDetected = false,
+                IsMouseClicksDetected = options.Clicks,
                 MouseClickDetectionMode = MouseDetectionMode.Polling
             }
         };
     }
 
     // ------------------------------ Start / Stop ------------------------------
+    void DispatchCapture(Action action)
+    {
+        if(IsDisposed||Disposing||!IsHandleCreated)return;
+        try{BeginInvoke(action);}catch(InvalidOperationException)when(IsDisposed||Disposing||!IsHandleCreated){}
+    }
     void Start()
     {
         try
@@ -2659,33 +2753,45 @@ sealed class MainForm : Form
         if (opts == null) { ShowPage(home); return; }
 
         Directory.CreateDirectory(outDir);
-        string file = Path.Combine(outDir, $"ScreenRec_{DateTime.Now:yyyyMMdd_HHmmss}.mp4");
+        if(FreeBytes()<128L*1024*1024) throw new IOException(L.T("Low disk space"));
+        string file = Path.Combine(outDir, $"ScreenRec_{DateTime.Now:yyyyMMdd_HHmmss_fff}"+(options.Recovery?".partial":"")+".mp4");
+        currentFile=file;
+        recordingMutex = new System.Threading.Mutex(false, "ScreenRecRecording");
+        BeginMetrics();
+        CancelVisualMotion();
+        TilePulse.Release();
         SaveSettings();
 
         var engine = Recorder.CreateRecorder(opts);
         rec = engine;
         stopCapture = () => engine.Stop();
-        engine.OnRecordingComplete += (_, e) => BeginInvoke(() =>
+        engine.OnRecordingComplete += (_, e) => DispatchCapture(() =>
         {
-            lblStatus.Text = L.T("Saved:") + " " + Path.GetFileName(e.FilePath);
+            if(!ReferenceEquals(rec,engine))return;
+            SetUiRecording(false);
+            string saved=FinishCapture(e.FilePath);
+            lblStatus.Text = L.T("Saved:") + " " + Path.GetFileName(saved);
             CleanupRecorder();
             UpdateFreeSpace();
-            tray.ShowBalloonTip(2000, "ScreenRec", L.T("Saved:") + " " + Path.GetFileName(e.FilePath), ToolTipIcon.Info);
+            tray.ShowBalloonTip(2000, "ScreenRec", L.T("Saved:") + " " + Path.GetFileName(saved), ToolTipIcon.Info);
+            if(closeAfterSave)Close(); else if(!Visible) RestoreFromTray();
         });
-        engine.OnRecordingFailed += (_, e) => BeginInvoke(() =>
+        engine.OnRecordingFailed += (_, e) => DispatchCapture(() =>
         {
+            if(!ReferenceEquals(rec,engine))return;
             SetUiRecording(false);
             lblStatus.Text = L.T("Error:") + " " + e.Error + (cbCodec.SelectedIndex == 1 ? " (try H.264 instead)" : "");
             CleanupRecorder();
             RestoreFromTray();
+            if(closeAfterSave)Close();
         });
 
         engine.Record(file);
 
         sw.Restart();
-        ShowPage(home);
         SetUiRecording(true);
-        recordingMutex = new System.Threading.Mutex(false, "ScreenRecRecording");
+        ShowPage(home);
+        try { StartMonitor(engine); } catch (Exception ex) { lblStatus.Text=ex.Message; }
 
         if (chkTray.Checked)
         {
@@ -2696,6 +2802,7 @@ sealed class MainForm : Form
 
     void Stop()
     {
+        if(!recording)return;
         SetUiRecording(false);
         lblStatus.Text = L.T("Saving file...");
         try { stopCapture?.Invoke(); }
@@ -2705,7 +2812,7 @@ sealed class MainForm : Form
 
     void UpdateRecordingClock()
     {
-        tRec.Subtitle = $"{sw.Elapsed:hh\\:mm\\:ss}  •  " + L.T("Press F9 to stop");
+        tRec.Subtitle = $"{sw.Elapsed:hh\\:mm\\:ss}  •  " + (paused ? L.T("Paused") : L.T("Press F9 to stop").Replace("F9",options.RecordKey));
     }
 
     void SyncRecordingClock()
@@ -2718,8 +2825,9 @@ sealed class MainForm : Form
     void SetUiRecording(bool on)
     {
         recording = on;
+        UpdateActions();
         SyncRecordingClock();
-        tSource.Enabled = tSettings.Enabled = !on;
+
         if (on)
         {
             tRec.Title = L.T("Stop recording");
@@ -2746,9 +2854,10 @@ sealed class MainForm : Form
 
     void CleanupRecorder()
     {
+        StopMonitor();
         recordingMutex?.Dispose(); recordingMutex = null;
         stopCapture = null;
         try { rec?.Dispose(); } catch { }
-        rec = null;
+        rec = null; UpdateActions();
     }
 }

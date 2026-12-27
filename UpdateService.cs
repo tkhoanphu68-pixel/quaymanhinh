@@ -10,11 +10,11 @@ using System.Threading.Tasks;
 
 internal sealed record ReleaseAsset(string Name, Uri Url, long Size, string Digest, long Id);
 internal sealed record UpdateInfo(Version Version, Uri ReleaseUrl, ReleaseAsset Installer,
-    ReleaseAsset Thumbnail, ReleaseAsset Page)
+    ReleaseAsset Thumbnail, ReleaseAsset Page, bool Conflict=false)
 {
     // A feature release remains opt-in even if its optional presentation
     // files cannot be decoded. Never silently install a promoted release.
-    public bool IsFeatureRelease => Thumbnail != null && Page != null;
+    public bool IsFeatureRelease => Conflict || (Thumbnail != null && Page != null);
 }
 
 internal sealed class UpdateCheckException : IOException
@@ -60,10 +60,12 @@ internal static class Updater
         if (version <= installed) return null;
         var releaseUrl = new Uri(ReleasesUrl + "/tag/" + Uri.EscapeDataString(tag));
         ReleaseAsset installer = null, thumbnail = null, page = null;
+        bool xml=false,html=false;
         foreach (var item in root.GetProperty("assets").EnumerateArray())
         {
             string name = item.GetProperty("name").GetString();
-            if (name != "ScreenRec-Setup.exe" && name != "thumbnail.tbn" && name != "page.xml") continue;
+            xml |= name=="page.xml"; html |= name=="page.html";
+            if (name != "ScreenRec-Setup.exe" && name != "thumbnail.tbn" && name != "page.xml" && name != "page.html") continue;
             if (!item.TryGetProperty("browser_download_url", out var urlValue) ||
                 !Uri.TryCreate(urlValue.GetString(), UriKind.Absolute, out var url)) continue;
             var expected = new Uri(ReleasesUrl + "/download/" + Uri.EscapeDataString(tag) + "/" + Uri.EscapeDataString(name));
@@ -81,7 +83,7 @@ internal static class Updater
             else page = asset;
         }
         if (installer == null) throw new InvalidDataException("The newer release does not contain ScreenRec-Setup.exe.");
-        return new UpdateInfo(version, releaseUrl, installer, thumbnail, page);
+        return new UpdateInfo(version, releaseUrl, installer, thumbnail, xml&&html ? null : page, xml&&html);
     }
 
     static Version ParseTag(string tag)
@@ -169,14 +171,16 @@ internal static class Updater
 
     static async Task<UpdateInfo> DiscoverOptional(HttpClient client, UpdateInfo info, CancellationToken token)
     {
-        if (info == null || info.IsFeatureRelease) return info;
+        if (info == null || info.Conflict) return info;
         string tag = TagFromLocation(info.ReleaseUrl);
         // A release may receive manually attached files after publishing.
         // Check exact names, only for a newer release, never fetch their body here.
         var thumbnail = info.Thumbnail ?? await ProbeAsset(client, tag, "thumbnail.tbn", token).ConfigureAwait(false);
         if (thumbnail == null) return info;
-        var page = info.Page ?? await ProbeAsset(client, tag, "page.xml", token).ConfigureAwait(false);
-        return info with { Thumbnail = thumbnail, Page = page };
+        var xml=info.Page?.Name=="page.xml"?info.Page:await ProbeAsset(client,tag,"page.xml",token).ConfigureAwait(false);
+        var html=info.Page?.Name=="page.html"?info.Page:await ProbeAsset(client,tag,"page.html",token).ConfigureAwait(false);
+        bool conflict=xml!=null && html!=null;
+        return info with { Thumbnail=thumbnail, Page=conflict?null:xml??html, Conflict=conflict };
     }
 
     static async Task<string> ReadManifest(HttpResponseMessage response, CancellationToken token)
@@ -237,7 +241,7 @@ internal static class Updater
         return await DiscoverOptional(probeClient, old, token).ConfigureAwait(false);
     }
 
-    public static async Task<UpdateInfo> Check(CancellationToken token)
+    public static async Task<UpdateInfo> Check(CancellationToken token,bool force=false)
     {
         await checkLock.WaitAsync(token).ConfigureAwait(false);
         try
@@ -245,7 +249,7 @@ internal static class Updater
             var now = DateTimeOffset.UtcNow;
             if (now < retryAt)
                 throw new UpdateCheckException("GitHub is limiting access. Retry after " + retryAt.LocalDateTime.ToString("HH:mm") + ".", retryAt);
-            if (lastSuccessful.HasValue && now - lastSuccessful.Value < TimeSpan.FromSeconds(45)) return cached;
+            if (!force && lastSuccessful.HasValue && now - lastSuccessful.Value < TimeSpan.FromSeconds(45)) return cached;
             try
             {
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);

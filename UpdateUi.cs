@@ -78,7 +78,7 @@ internal sealed class UpdateStatusDisplay : Control
 
     bool CanAnimate => !disposingRing && !Program.SmokeTest && IsHandleCreated && Visible &&
         owner != null && !owner.IsDisposed && owner.WindowState != FormWindowState.Minimized &&
-        SystemInformation.IsMenuAnimationEnabled;
+        Hardware.Motion;
 
     // Only run the 15 ms clock when there is visible motion. A static ring
     // costs nothing after settling, on a different tab, or in the tray.
@@ -266,7 +266,7 @@ internal sealed class FeatureUpdateCard : Control
 {
     static readonly Font Heading = new("Segoe UI", 15f);
     static readonly Font Body = new("Segoe UI", 10f);
-    static readonly Color CardSurface = Color.FromArgb(22, 24, 37);
+    static readonly Color CardSurface = Color.FromArgb(16, 45, 54);
     readonly RevealButton primary = new() { Text = L.T("Download and install"), Bordered = true, TabStop = true };
     readonly RevealButton secondary = new() { Text = L.T("Release notes"), BaseColor = Theme.Button, TabStop = true };
     Bitmap artwork;
@@ -279,8 +279,11 @@ internal sealed class FeatureUpdateCard : Control
         SetStyle(ControlStyles.Opaque | ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
             ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         AccessibleName = "Featured ScreenRec update";
-        primary.SetBounds(20, 139, 208, 34);
-        secondary.SetBounds(238, 139, 163, 34);
+        primary.SetBounds(40, 115, 205, 32);
+        secondary.SetBounds(255, 115, 162, 32);
+        close.SetBounds(700,30,32,32);
+        Controls.Add(close);
+        close.Click+=(_,_)=>Secondary?.Invoke(FeatureAction.Dismiss);
         Controls.AddRange(new Control[] { primary, secondary });
         primary.Click += (_, _) => { if (Content != null) Install?.Invoke(); };
         secondary.Click += (_, _) => { if (Content != null) Secondary?.Invoke(Content.Page.SecondaryAction); };
@@ -289,7 +292,7 @@ internal sealed class FeatureUpdateCard : Control
 
     public bool SetContent(FeaturePackage package)
     {
-        if (ReferenceEquals(Content, package)) return Content != null;
+        if (ReferenceEquals(Content, package) || (package?.Fingerprint!=null && package.Fingerprint==Content?.Fingerprint)) return Content != null;
         Clear();
         if (package == null || !FeatureUpdateService.ValidThumbnail(package.Thumbnail)) return false;
         Bitmap next = null;
@@ -302,11 +305,12 @@ internal sealed class FeatureUpdateCard : Control
             // on the mouse-move path and no source stream kept open.
             // One cached image: a softly defocused transition on the left,
             // gradually revealing the sharp illustration on the right.
-            next = FeatheredArtwork(img, 316, 184);
+            next = FeatheredArtwork(img, 350, 184);
             artwork = next; next = null;
             Content = package;
             primary.Text = L.T(package.Page.PrimaryLabel);
             secondary.Text = L.T(package.Page.SecondaryLabel);
+            BuildFrame();
             AccessibleDescription = package.Page.Title + ". " + package.Page.Description;
             Invalidate();
             return true;
@@ -382,42 +386,125 @@ internal sealed class FeatureUpdateCard : Control
         catch { result.Dispose(); throw; }
     }
 
-    public void SetBusy(bool busy) { primary.Enabled = !busy; secondary.Enabled = !busy; }
-    public void RefreshTheme()
+    readonly RevealButton close=new(){Text="×",Font=new Font("Segoe UI",16),TabStop=true,AccessibleName=L.T("Close"),
+        BaseColor=Color.FromArgb(23,48,55),HoverColor=Color.FromArgb(49,85,93)};
+    Bitmap cached;
+    IntPtr gpu;
+    bool active,opening,waiting;
+    double amount;
+    public Action<double> Progress;
+    public Action Appeared;
+    public bool Moving=>active;
+    void Buttons(bool enabled)
     {
-        primary.BaseColor = Theme.Mix(Color.FromArgb(32,32,32), Theme.Accent, .65);
-        primary.Invalidate(); Invalidate();
+        primary.Visible=secondary.Visible=close.Visible=enabled;
     }
-
-    public void Clear()
+    public void Present(bool show,bool animate)
     {
-        Content = null;
-        artwork?.Dispose(); artwork = null;
-        AccessibleDescription = "";
+        if(active && show==opening)return;
+        if(!active && ((show&&amount==1)||(!show&&amount==0))){Progress?.Invoke(amount);return;}
+        StopAnimation();
+        opening=show;
+        if(show){Height=184;Visible=true;}
+        waiting=show && animate && Hardware.Motion && !Program.SmokeTest && !Visible;
+        if(waiting){Progress?.Invoke(1);return;}
+        if(!animate||!Hardware.Motion||Program.SmokeTest||!Visible||cached==null){End();return;}
+        Buttons(false);
+        gpu=VisualLayer.Open(this,1,cached);
+        if(gpu==IntPtr.Zero){End();return;}
+        active=true;
+        double from=amount;
+        Anim.Run(this,400,t=>{
+            if(!active || IsDisposed)return;
+            amount=from+((opening?1:0)-from)*(1-Math.Pow(1-t,3));
+            if(t>=1||VisualLayer.StepBanner(gpu,(float)amount,(float)Math.Max(1,184*amount))==0){End();return;}
+            Progress?.Invoke(amount);
+        },linear:true);
+    }
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        base.OnVisibleChanged(e);
+        if(!Visible&&active)End();
+        else if(Visible&&waiting&&IsHandleCreated)
+            BeginInvoke(new Action(()=>{if(!IsDisposed&&Visible&&waiting){waiting=false;Present(true,true);}}));
+    }
+    void End()
+    {
+        StopAnimation();amount=opening?1:0;waiting=false;
+        Buttons(opening);
+        Visible=opening;
+        Progress?.Invoke(amount);
+        if(opening)Appeared?.Invoke();
         Invalidate();
     }
-
+    public void StopAnimation(){active=false;Anim.Cancel(this);VisualLayer.Close(ref gpu);}
+    void BuildFrame()
+    {
+        cached?.Dispose();
+        cached=new Bitmap(758,184,PixelFormat.Format32bppPArgb);
+        using(var g=Graphics.FromImage(cached))
+        {
+            g.Clear(CardSurface);
+            g.DrawImageUnscaled(artwork,758-artwork.Width,0);
+            g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            if(Content.Page.Html!=null)
+            {
+                using var stream=new MemoryStream(Content.Page.Html,false);
+                using var image=Image.FromStream(stream);
+                g.DrawImageUnscaled(image,40,26);
+            }
+            else
+            {
+                using var fmt=new StringFormat{Trimming=StringTrimming.EllipsisCharacter,FormatFlags=StringFormatFlags.NoWrap};
+                g.DrawString(L.T(Content.Page.Title),Heading,Brushes.White,new RectangleF(39,28,565,36),fmt);
+                fmt.FormatFlags=StringFormatFlags.LineLimit;
+                using var detail=new SolidBrush(Color.FromArgb(232,244,245));
+                g.DrawString(L.T(Content.Page.Description),Body,detail,new RectangleF(40,65,438,48),fmt);
+            }
+            foreach(var btn in new[]{primary,secondary,close})
+            {
+                using var back=new SolidBrush(btn.BaseColor);
+                g.FillRectangle(back,btn.Bounds);
+                using var centered=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center,
+                    Trimming=StringTrimming.EllipsisCharacter,FormatFlags=StringFormatFlags.NoWrap};
+                g.DrawString(btn.Text,btn.Font,Brushes.White,btn.Bounds,centered);
+            }
+        }
+        // Premultiplied edge ramp keeps the backdrop visible on both sides.
+        var b=cached.LockBits(new Rectangle(0,0,758,184),ImageLockMode.ReadWrite,PixelFormat.Format32bppPArgb);
+        try{
+            var row=new byte[758*4];
+            for(int y=0;y<184;y++){
+                double k=MotionMath.Smooth(0,30,y)*MotionMath.Smooth(0,35,183-y);
+                if(k==1)continue;
+                var dst=IntPtr.Add(b.Scan0,y*b.Stride);
+                Marshal.Copy(dst,row,0,row.Length);
+                for(int x=0;x<row.Length;x++)row[x]=(byte)Math.Round(row[x]*k);
+                Marshal.Copy(row,0,dst,row.Length);
+            }
+        }finally{cached.UnlockBits(b);}
+    }
+    public void SetBusy(bool busy){primary.Enabled=secondary.Enabled=close.Enabled=!busy;}
+    public void RefreshTheme()
+    {
+        primary.BaseColor=Theme.Mix(Color.FromArgb(25,48,53),Theme.Accent,.7);
+        if(Content!=null)BuildFrame();
+        primary.Invalidate();Invalidate();
+    }
+    public void Clear()
+    {
+        StopAnimation();amount=0;waiting=opening=false;Visible=false;Content=null;
+        cached?.Dispose();cached=null;artwork?.Dispose();artwork=null;
+        AccessibleDescription="";Invalidate();
+    }
     protected override void OnPaint(PaintEventArgs e)
     {
-        var g = e.Graphics;
-        // Quiet navy surface, independent of the wallpaper/accent; artwork
-        // gets a dedicated full-height slot rather than competing with text.
-        Color surface = CardSurface;
-        using (var b = new SolidBrush(surface)) g.FillRectangle(b, ClientRectangle);
-        if (artwork != null)
-            g.DrawImageUnscaled(artwork, Width-artwork.Width, 0);
-        using (var pen = new Pen(Color.FromArgb(57,75,91)))
-            g.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
-        if (Content == null) return;
-        const TextFormatFlags F = TextFormatFlags.NoPadding | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis;
-        TextRenderer.DrawText(g, L.T(Content.Page.Title), Heading, new Rectangle(20, 14, 385, 55), Color.White, F);
-        TextRenderer.DrawText(g, L.T(Content.Page.Description), Body, new Rectangle(20, 72, 385, 58),
-            Color.FromArgb(226,226,226), F);
+        Theme.FillBg(e.Graphics,ClientRectangle,Theme.Bg);
+        if(!active&&cached!=null)e.Graphics.DrawImageUnscaled(cached,0,0);
     }
-
     protected override void Dispose(bool disposing)
     {
-        if (disposing) artwork?.Dispose();
+        if(disposing){StopAnimation();cached?.Dispose();artwork?.Dispose();close.Font.Dispose();}
         base.Dispose(disposing);
     }
 }

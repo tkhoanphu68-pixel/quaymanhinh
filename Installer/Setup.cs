@@ -134,6 +134,7 @@ namespace ScreenRecSetup
 
         public static void Set(IntPtr hwnd, int state, Color tint, int alpha)
         {
+            if(!Hardware.Accelerated)return;
             var accent = new AccentPolicy
             {
                 AccentState = state,
@@ -843,7 +844,7 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
         void DoInstall(string dir)
         {
             System.Threading.Mutex busy;
-            for (int i = 0; System.Threading.Mutex.TryOpenExisting("ScreenRecRecording", out busy); i++)
+            if (System.Threading.Mutex.TryOpenExisting("ScreenRecRecording", out busy))
             {
                 busy.Dispose();
                 throw new InvalidOperationException("ScreenRec is recording. Stop it and try again.");
@@ -916,6 +917,7 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
             Report(94);
 
             CreateShortcut(Path.Combine(dir, "ScreenRec.exe"), dir);
+            AgentSetup.Configure(dir,AgentSetup.Enabled);
             Report(97);
 
             long bytes = 0;
@@ -995,6 +997,8 @@ You can remove ScreenRec at any time from Windows Settings > Apps, or by running
 
         void DoUninstall(string dir)
         {
+            if(System.Threading.Mutex.TryOpenExisting("ScreenRecRecording",out var active)){active.Dispose();throw new IOException("Stop recording first.");}
+            AgentSetup.Configure(dir,false,true);
             KillApp();
             Report(5);
 

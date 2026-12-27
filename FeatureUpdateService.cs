@@ -9,8 +9,8 @@ using System.Xml.Linq;
 
 internal enum FeatureAction { Details, Dismiss }
 internal sealed record FeaturePage(string Title, string Description, string PrimaryLabel,
-    string SecondaryLabel, FeatureAction SecondaryAction);
-internal sealed record FeaturePackage(FeaturePage Page, byte[] Thumbnail);
+    string SecondaryLabel, FeatureAction SecondaryAction, byte[] Html=null);
+internal sealed record FeaturePackage(FeaturePage Page, byte[] Thumbnail,string Fingerprint=null);
 
 // On-demand module, not a permanent Windows service. No XML-defined code,
 // executable paths, web views or arbitrary URLs can be invoked by a card.
@@ -24,7 +24,7 @@ internal sealed class FeatureUpdateService
 
     public async Task<FeaturePackage> Load(UpdateInfo release, CancellationToken token)
     {
-        if (!release.IsFeatureRelease) { Clear(); return null; }
+        if (!release.IsFeatureRelease || release.Conflict) { Clear(); return null; }
         // Manifest hashes identify exact content. Directly attached legacy assets
         // may be replaced under the same name, so refresh those on a new check.
         if (cached != null && cachedVersion == release.Version &&
@@ -39,10 +39,15 @@ internal sealed class FeatureUpdateService
             var xml = Updater.ReadAsset(release.Page, MaxXml, timeout.Token);
             var image = Updater.ReadAsset(release.Thumbnail, MaxImage, timeout.Token);
             await Task.WhenAll(xml, image).ConfigureAwait(false);
-            var page = ParsePage(await xml.ConfigureAwait(false), release.Version);
+            var data=await xml.ConfigureAwait(false);
+            bool html=release.Page.Name=="page.html";
+            if(html && (string.IsNullOrEmpty(release.Page.Digest)||string.IsNullOrEmpty(release.Thumbnail.Digest)))return null;
+            var page=html ? await HtmlFeature.Parse(data,release.Version,timeout.Token).ConfigureAwait(false):ParsePage(data,release.Version);
             var bytes = await image.ConfigureAwait(false);
             if (!ValidThumbnail(bytes)) return null;
-            cached = new FeaturePackage(page, bytes);
+            using var hash=System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+            hash.AppendData(data);hash.AppendData(bytes);
+            cached = new FeaturePackage(page,bytes,release.Version+"-"+Convert.ToHexString(hash.GetHashAndReset()));
             cachedPage = release.Page;
             cachedThumbnail = release.Thumbnail;
             cachedVersion = release.Version;

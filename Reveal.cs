@@ -48,7 +48,7 @@ static class Reveal
 
     public static void RequestMove()
     {
-        if (paused) return;
+        if (paused || !Hardware.Motion) return;
         if (frame.Enabled) { pending = true; return; }
         Refresh();
         frame.Start();
@@ -77,8 +77,9 @@ static class Reveal
 
     public static void Refresh()
     {
+        if(!Hardware.Motion)return;
         pending = false;
-        if (paused) return;
+        if (paused || !Hardware.Motion) return;
         var screen = Control.MousePosition;
         // A drop-down or another window may cover the form, even during mouse capture.
         var handle = WindowFromPoint(screen);

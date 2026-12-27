@@ -34,7 +34,7 @@ static class NativeBackdrop
 
     public static bool TryMica(IntPtr hwnd)
     {
-        if (!SupportsMica || hwnd == IntPtr.Zero) return false;
+        if (!Hardware.Accelerated || !SupportsMica || hwnd == IntPtr.Zero) return false;
         try
         {
             // Match the existing dark, square-corner UI and extend the frame

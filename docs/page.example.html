@@ -1,0 +1,13 @@
+<style>
+body {margin: 0; color: white; font-size:14px}
+h1 {font-size:24px; font-weight:400; margin:0 0 6px 0}
+</style>
+<h1>ScreenRec</h1>
+<script>
+const vi=ScreenRec.language === "vi";
+const title=(vi?"Khám phá ":"Discover ")+"ScreenRec "+ScreenRec.version;
+const detail=vi?"Giao diện gọn hơn, tùy chỉnh âm thanh và phím tắt.":"Compact controls, audio options and custom shortcuts.";
+ScreenRec.render('<style>body{margin:0;color:#eef9fa;font-size:14px}h1{font-weight:400;font-size:24px;margin:0 0 6px 0;color:white}</style><h1>'+title+'</h1><div>'+detail+'</div>');
+</script>
+<screenrec-button action="install">Download and install</screenrec-button>
+<screenrec-button action="details">Release notes</screenrec-button>
