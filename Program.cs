@@ -707,8 +707,28 @@ static class Blur
     [DllImport("user32.dll")]
     static extern int SetWindowCompositionAttribute(IntPtr hwnd, ref WcaData data);
 
+    // Last Acrylic tint per window, so a drag can put it back.
+    static readonly System.Collections.Generic.Dictionary<IntPtr, (Color tint, int alpha)> live = new System.Collections.Generic.Dictionary<IntPtr, (Color tint, int alpha)>();
+
+    public static void Suspend(IntPtr hwnd)
+    {
+        // 2 = plain translucent colour: no blur, so it costs nothing to move.
+        if (live.TryGetValue(hwnd, out var a)) Apply(hwnd, 2, a.tint, 240);
+    }
+
+    public static void Resume(IntPtr hwnd)
+    {
+        if (live.TryGetValue(hwnd, out var a)) Apply(hwnd, Acrylic, a.tint, a.alpha);
+    }
+
     // state: Off / Acrylic.  tint is blended on top of the blur, alpha 0-255.
     public static void Set(IntPtr hwnd, int state, Color tint, int alpha)
+    {
+        if (state == Acrylic) live[hwnd] = (tint, alpha); else live.Remove(hwnd);
+        Apply(hwnd, state, tint, alpha);
+    }
+
+    static void Apply(IntPtr hwnd, int state, Color tint, int alpha)
     {
         var accent = new AccentPolicy
         {
@@ -886,7 +906,7 @@ sealed class OpacitySlider : Control
     {
         int before=value;
         Value=(int)Math.Round((x-4)*100.0/Math.Max(1,Width-58));
-        if(before!=value) Changed?.Invoke();
+        if(before!=value) { Update(); Changed?.Invoke(); }
     }
     protected override void OnMouseDown(MouseEventArgs e)
     {
@@ -1557,13 +1577,12 @@ sealed partial class MainForm : Form
             TextRenderer.DrawText(e.Graphics, "ScreenRec", titleFont, new Rectangle(38, 0, 300, TITLE_H), Color.White, F);
         };
         var drag = new WindowDrag(this, titleBar);
-        drag.DragChanged += DragState;
         titleBar.MouseDown += (_, e) =>
         {
             if (e.Button == MouseButtons.Left)
             {
                 CancelVisualMotion();
-                drag.Begin(e.Location, Theme.BlurOn && !Theme.MicaActive);
+                drag.Begin(e.Location);
             }
         };
 

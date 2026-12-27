@@ -1,0 +1,12 @@
+<style>body{margin:0;color:#f6eef1;font-size:14px}h1{font-weight:400;font-size:24px;margin:0 0 6px 0;color:white}</style>
+<h1>Drag it. It follows.</h1>
+<div>Smoother window dragging on Windows 10 and an instant tint slider.</div>
+<script>
+const vi = ScreenRec.language === "vi";
+const title = vi ? "Kéo tới đâu, theo tới đó" : "Drag it. It follows.";
+const detail = vi ? "Cửa sổ kéo mượt hơn trên Windows 10, thanh độ mờ màu phản hồi ngay."
+                  : "Smoother window dragging on Windows 10 and an instant tint slider.";
+ScreenRec.render('<style>body{margin:0;color:#f6eef1;font-size:14px}h1{font-weight:400;font-size:24px;margin:0 0 6px 0;color:white}</style><h1>' + title + '</h1><div>' + detail + '</div>');
+</script>
+<screenrec-button action="install">Download and install</screenrec-button>
+<screenrec-button action="details">Release notes</screenrec-button>

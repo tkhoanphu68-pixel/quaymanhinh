@@ -45,7 +45,7 @@ internal sealed class LanguagePicker : Form
         };
         heading.BackColor=Color.Transparent;
         var drag=new WindowDrag(this,heading);
-        heading.MouseDown+=(_,e)=>{if(e.Button==MouseButtons.Left)drag.Begin(e.Location,false);};
+        heading.MouseDown+=(_,e)=>{if(e.Button==MouseButtons.Left)drag.Begin(e.Location);};
         Shown+=(_,_)=>{if(Hardware.Accelerated && !NativeBackdrop.TryMica(Handle))
         {
 #if NETFRAMEWORK

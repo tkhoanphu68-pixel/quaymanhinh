@@ -275,7 +275,7 @@ sealed partial class MainForm
         pauseTool=Add("Pause",PauseResume); Add("PNG",()=>_=Screenshot(false));Add("Stop",Stop).BackColor=Color.FromArgb(163,38,48);
         bar.Controls.Add(panel);
         var move=new WindowDrag(bar,clock);
-        clock.Cursor=Cursors.SizeAll;clock.MouseDown+=(_,e)=>{if(e.Button==MouseButtons.Left)move.Begin(e.Location,false);};
+        clock.Cursor=Cursors.SizeAll;clock.MouseDown+=(_,e)=>{if(e.Button==MouseButtons.Left)move.Begin(e.Location);};
         clock.Text="00:00:00";ShowExcluded(bar);
     }
     Form Overlay(int width,int height)

@@ -16,6 +16,7 @@ sealed partial class MainForm
     void ChangeTint()
     {
         if(!settingsReady || !Hardware.Motion || Program.SmokeTest || !Visible) { AdvanceTint(true); return; }
+        if(sldOpacity.Capture && Stopwatch.GetElapsedTime(tickColor).TotalMilliseconds>=33) {AdvanceTint(true); tickColor=Stopwatch.GetTimestamp(); return;}
         if(tintTimer.Enabled)return;
         tickColor=Stopwatch.GetTimestamp();
         tintTimer.Start();
@@ -30,7 +31,7 @@ sealed partial class MainForm
         tickColor=now;
         double delta=0;
         for(int i=0;i<4;i++) delta=Math.Max(delta,Math.Abs(target[i]-shownColor[i]));
-        finish|=delta<.55;
+        finish|=delta<.55||sldOpacity.Capture;
         double k=finish?1:1-Math.Exp(-dt/(12+62*delta/255));
         for(int i=0;i<4;i++) shownColor[i]+=(target[i]-shownColor[i])*k;
         if(finish)tintTimer.Stop();
