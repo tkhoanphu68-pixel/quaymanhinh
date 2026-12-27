@@ -132,19 +132,10 @@ namespace ScreenRecSetup
         [DllImport("user32.dll")]
         static extern int SetWindowCompositionAttribute(IntPtr hwnd, ref WcaData data);
 
-        // Last Acrylic tint per window, so a drag can put it back.
+        // Last Acrylic tint per window, and which windows have it (dragging needs to know).
         static readonly System.Collections.Generic.Dictionary<IntPtr, (Color tint, int alpha)> live = new System.Collections.Generic.Dictionary<IntPtr, (Color tint, int alpha)>();
 
-        public static void Suspend(IntPtr hwnd)
-        {
-            // 2 = plain translucent colour: no blur, so it costs nothing to move.
-            if (live.TryGetValue(hwnd, out var a)) Apply(hwnd, 2, a.tint, 240);
-        }
-
-        public static void Resume(IntPtr hwnd)
-        {
-            if (live.TryGetValue(hwnd, out var a)) Apply(hwnd, Acrylic, a.tint, a.alpha);
-        }
+        public static bool IsLive(IntPtr hwnd) => live.ContainsKey(hwnd);
 
         // state: Off / Acrylic.  tint is blended on top of the blur, alpha 0-255.
         public static void Set(IntPtr hwnd, int state, Color tint, int alpha)

@@ -318,6 +318,21 @@ internal sealed class PageTransition : Control
         Anim.Cancel((this, "page"));
     }
 
+    [DllImport("dwmapi.dll")] static extern int DwmFlush();
+
+    // The handoff below reorders child windows, which drops the animation layer
+    // before the real page has painted (one blank frame = flash). Hold the last
+    // frame in a separate top-level layer until the page is on screen.
+    public void Cover()
+    {
+        if (!Running || !Visible || Program.SmokeTest) return;
+        if (layer.Present(FindForm(), PointToScreen(Point.Empty), Size, g => g.DrawImageUnscaled(incoming, 0, 0)))
+            DwmFlush();
+    }
+
+    // Let DWM compose the painted page before the cover goes away.
+    public void Settle() { if (layer.Shown) DwmFlush(); }
+
     void Complete()
     {
         if (!Running || handingOff) return;
